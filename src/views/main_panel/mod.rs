@@ -91,12 +91,17 @@ impl MainPanelHost {
             .mr(px(crate::views::SHELL_GAP_PX))
             .rounded(px(crate::views::PANEL_RADIUS_PX))
             .shadow(crate::views::panel_shadow())
+            .relative()
             .flex()
             .flex_col()
             .bg(content_surface())
             .overflow_hidden()
             .text_color(rgb(text_primary()))
             .child(content)
+            .when(
+                crate::views::focused_panel() == crate::views::FocusedPanel::Conversation,
+                |panel| panel.child(crate::views::focused_panel_strip()),
+            )
             .into_any_element()
     }
 }

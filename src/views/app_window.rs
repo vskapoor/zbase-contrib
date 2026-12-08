@@ -11441,6 +11441,28 @@ impl Render for AppWindow {
         // unless the Mac's Reduce transparency is on (then every surface is
         // solid). Follows the setting while the app runs.
         let translucent = crate::app::transparency::main_window_translucent();
+        // Slackbase: the panel holding keyboard focus carries an accent strip,
+        // only while this window is key.
+        crate::views::set_focused_panel(if !window.is_window_active() {
+            crate::views::FocusedPanel::None
+        } else if self.thread_input.focus_handle(cx).is_focused(window)
+            || self
+                .members_filter_input
+                .focus_handle(cx)
+                .is_focused(window)
+            || self.pane_edge_focus.is_focused(window)
+        {
+            crate::views::FocusedPanel::RightPane
+        } else if self.composer_input.focus_handle(cx).is_focused(window)
+            || self.find_in_chat_input.focus_handle(cx).is_focused(window)
+            // The window's own focus: the conversation's messages, where focus
+            // rests after a click in the timeline.
+            || self.focus_handle.is_focused(window)
+        {
+            crate::views::FocusedPanel::Conversation
+        } else {
+            crate::views::FocusedPanel::None
+        });
         if crate::views::set_main_window_translucent(translucent) != translucent {
             window.set_background_appearance(if translucent {
                 gpui_kit::WindowBackgroundAppearance::Blurred

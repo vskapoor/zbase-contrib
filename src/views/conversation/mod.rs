@@ -726,7 +726,12 @@ impl ConversationHeader {
             active,
             pane,
         } = action;
-        let color = if active {
+        // Slackbase: an open pane's button is ember on a soft ember fill while
+        // the window is key (4.5:1 or better in both themes), grey otherwise.
+        let ember = active && crate::views::window_is_active();
+        let color = if ember {
+            crate::views::link()
+        } else if active {
             text_primary()
         } else {
             text_secondary()
@@ -743,15 +748,9 @@ impl ConversationHeader {
             .gap_1()
             .cursor(CursorStyle::PointingHand)
             // The pressed fill recedes while the window is in the background.
-            .when(active, |button| {
-                button.bg(tint(
-                    text_primary(),
-                    if crate::views::window_is_active() {
-                        0.10
-                    } else {
-                        0.05
-                    },
-                ))
+            .when(ember, |button| button.bg(rgb(crate::views::accent_soft())))
+            .when(active && !ember, |button| {
+                button.bg(tint(text_primary(), 0.05))
             })
             .when(!active, |button| {
                 button.hover(|style| style.bg(tint(text_primary(), 0.07)))
