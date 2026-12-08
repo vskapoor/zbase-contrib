@@ -32,7 +32,10 @@ fn same_user(left: &UserId, right: &UserId) -> bool {
 /// The thread root a reply belongs to, when it is a reply at all.
 pub fn reply_root(message: &MessageRecord) -> Option<&MessageId> {
     message.reply_to.as_ref()?;
-    let root = message.thread_root_id.as_ref().or(message.reply_to.as_ref())?;
+    let root = message
+        .thread_root_id
+        .as_ref()
+        .or(message.reply_to.as_ref())?;
     (*root != message.id).then_some(root)
 }
 
@@ -102,16 +105,21 @@ pub fn replies_kept_out(messages: &[MessageRecord], keep_out: bool) -> HashSet<M
     kept_out
 }
 
-fn root_is_in_conversation(messages: &[MessageRecord], root: &MessageId, reply: &MessageRecord) -> bool {
+fn root_is_in_conversation(
+    messages: &[MessageRecord],
+    root: &MessageId,
+    reply: &MessageRecord,
+) -> bool {
     messages
         .iter()
         .any(|message| &message.id == root && message.conversation_id == reply.conversation_id)
 }
 
 fn mentions(message: &MessageRecord, me: &UserId) -> bool {
-    message.fragments.iter().any(|fragment| {
-        matches!(fragment, MessageFragment::Mention(user) if same_user(user, me))
-    })
+    message
+        .fragments
+        .iter()
+        .any(|fragment| matches!(fragment, MessageFragment::Mention(user) if same_user(user, me)))
 }
 
 /// Whether the person is in this thread: they wrote the root or a reply, or a
@@ -124,7 +132,11 @@ pub fn participates(root: &MessageRecord, replies: &[MessageRecord], me: &UserId
 
 /// Replies by other people after the last reply the person saw. With no mark
 /// at all nothing counts as new: the app never invents unread replies.
-pub fn new_reply_count(replies: &[MessageRecord], seen_mark: Option<&MessageId>, me: &UserId) -> usize {
+pub fn new_reply_count(
+    replies: &[MessageRecord],
+    seen_mark: Option<&MessageId>,
+    me: &UserId,
+) -> usize {
     let Some(mark) = seen_mark else {
         return 0;
     };
@@ -178,7 +190,10 @@ pub fn test_message(conversation_id: &str, id: &str, author: &str) -> MessageRec
         bot_username: None,
         reply_to: None,
         thread_root_id: Some(MessageId::new(id)),
-        timestamp_ms: id.parse::<i64>().ok().map(|n| 1_765_000_000_000 + n * 60_000),
+        timestamp_ms: id
+            .parse::<i64>()
+            .ok()
+            .map(|n| 1_765_000_000_000 + n * 60_000),
         event: None,
         link_previews: Vec::new(),
         permalink: String::new(),

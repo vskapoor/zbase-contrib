@@ -62,6 +62,9 @@ fn load_settings() -> SettingsModel {
         if let Some(unread_only) = crate::app::demo::unread_only_override() {
             settings.sidebar_unread_only = unread_only;
         }
+        if let Some(on) = crate::app::demo::threads_in_thread_only_override() {
+            settings.thread_replies_in_thread_only = on;
+        }
     }
     settings
 }

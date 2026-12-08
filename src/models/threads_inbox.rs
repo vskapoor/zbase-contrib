@@ -101,9 +101,9 @@ impl ThreadsInboxState {
         match self {
             Self::Loading => ThreadsScreen::Loading,
             Self::Failed => ThreadsScreen::CouldNotLoad,
-            Self::Loaded { threads, failed, .. } if threads.is_empty() && *failed == 0 => {
-                ThreadsScreen::NoThreadsYet
-            }
+            Self::Loaded {
+                threads, failed, ..
+            } if threads.is_empty() && *failed == 0 => ThreadsScreen::NoThreadsYet,
             // Found threads but could read none of them: that is a failure.
             Self::Loaded { threads, .. } if threads.is_empty() => ThreadsScreen::CouldNotLoad,
             Self::Loaded { failed, .. } => ThreadsScreen::List {

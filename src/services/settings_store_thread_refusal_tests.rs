@@ -9,6 +9,9 @@
 //
 // The builder may add tests elsewhere but may not weaken or remove these.
 
+// Style only: these tests set one field at a time on purpose, for readability.
+#![allow(clippy::field_reassign_with_default)]
+
 use super::*;
 
 const KEY: &str = "thread_replies_in_thread_only";
@@ -46,9 +49,31 @@ fn f4_only_exactly_true_is_on() {
 #[test]
 fn f4_any_other_value_is_off() {
     for value in [
-        "TRUE", "True", "tRuE", " true", "true ", " true ", "\ttrue", "true\t", "1", "yes", "on",
-        "y", "enabled", "", "false", "False", "0", "no", "off", "maybe", "truee", "true,true",
-        "true=true", "\"true\"", "'true'",
+        "TRUE",
+        "True",
+        "tRuE",
+        " true",
+        "true ",
+        " true ",
+        "\ttrue",
+        "true\t",
+        "1",
+        "yes",
+        "on",
+        "y",
+        "enabled",
+        "",
+        "false",
+        "False",
+        "0",
+        "no",
+        "off",
+        "maybe",
+        "truee",
+        "true,true",
+        "true=true",
+        "\"true\"",
+        "'true'",
     ] {
         assert!(
             !parsed_with_value(value),

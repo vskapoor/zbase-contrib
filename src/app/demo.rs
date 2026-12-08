@@ -20,6 +20,7 @@ pub const ENV_DEMO_THEME: &str = "ZBASE_DEMO_THEME";
 pub const ENV_DEMO_SIDEBAR_STYLE: &str = "ZBASE_DEMO_SIDEBAR_STYLE";
 pub const ENV_DEMO_UNREAD_ONLY: &str = "ZBASE_DEMO_UNREAD_ONLY";
 pub const ENV_DEMO_SIDEBAR_WIDTH: &str = "ZBASE_DEMO_SIDEBAR_WIDTH";
+pub const ENV_DEMO_THREADS_IN_THREAD_ONLY: &str = "ZBASE_DEMO_THREADS_IN_THREAD_ONLY";
 
 /// A UI state the demo build can open into, for repeatable screenshots.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -258,6 +259,20 @@ impl DemoScene {
     /// keep their unread.
     pub fn conversations_read(self) -> bool {
         self == Self::ChatGroupedUnreadOnlyTeams
+    }
+}
+
+/// `ZBASE_DEMO_THREADS_IN_THREAD_ONLY=1|0` turns "Keep thread replies out of
+/// the conversation" on or off for this demo run only.
+pub fn threads_in_thread_only_override() -> Option<bool> {
+    let raw = std::env::var(ENV_DEMO_THREADS_IN_THREAD_ONLY).ok()?;
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "1" | "true" | "on" => Some(true),
+        "0" | "false" | "off" => Some(false),
+        other => {
+            tracing::warn!("unknown {ENV_DEMO_THREADS_IN_THREAD_ONLY}={other:?}; ignored");
+            None
+        }
     }
 }
 

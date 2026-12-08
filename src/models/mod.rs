@@ -2007,6 +2007,19 @@ impl AppModels {
         changed
     }
 
+    pub fn set_thread_replies_in_thread_only(&mut self, on: bool) -> bool {
+        let changed = self.settings.thread_replies_in_thread_only != on;
+        self.settings.thread_replies_in_thread_only = on;
+        changed
+    }
+
+    /// Whether replies leave the main conversation now: the person turned the
+    /// setting on, and the side panel that shows threads can open. With the side
+    /// panel off a reply kept out would have nowhere to be seen.
+    pub fn keep_thread_replies_out(&self) -> bool {
+        self.settings.thread_replies_in_thread_only && self.settings.show_right_pane
+    }
+
     /// Notification choices for a conversation. Conversations the user has not
     /// configured keep the backend's muted state and Keybase's defaults.
     pub fn conversation_notification_settings(

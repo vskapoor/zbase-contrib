@@ -184,6 +184,24 @@ impl PreferencesView {
             ),
         );
 
+        let replies_in_thread_only = settings.thread_replies_in_thread_only;
+        let thread_replies_row = setting_row(
+            "Keep thread replies out of the conversation",
+            if side_panel {
+                "Replies show only in their thread, with the reply count under the message they answer. This changes only what you see in Zbase; other people's apps are not affected."
+            } else {
+                "Replies show only in their thread, with the reply count under the message they answer. This changes only what you see in Zbase; other people's apps are not affected. Needs Side panel on, where threads open."
+            },
+            toggle(
+                "preferences-thread-replies-in-thread-only",
+                replies_in_thread_only,
+                app,
+                move |this, cx| {
+                    this.set_thread_replies_in_thread_only(!replies_in_thread_only, cx);
+                },
+            ),
+        );
+
         // The menu bar icon exists only on macOS.
         let show_menu_bar_icon = settings.show_menu_bar_icon;
         let menu_bar_row = cfg!(target_os = "macos").then(|| {
@@ -250,7 +268,7 @@ impl PreferencesView {
                     ))
                     .child(section(
                         "Layout",
-                        vec![order_row, sidebar_row, side_panel_row],
+                        vec![order_row, sidebar_row, side_panel_row, thread_replies_row],
                     ))
                     .when(!notification_rows.is_empty(), |content| {
                         content.child(section("Notifications", notification_rows))

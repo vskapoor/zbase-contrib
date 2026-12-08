@@ -2501,6 +2501,14 @@ pub(crate) fn build_thread_message_rows(
     if let Some(root_message) = root_message_fallback.as_ref() {
         messages.push(root_message);
     }
+    // Replies kept out of the conversation always show here, even when this
+    // thread's own read failed or came back short: a reply is never in neither.
+    if let Some(root_id) = thread.root_message_id.as_ref() {
+        messages.extend(timeline.kept_out_messages.iter().filter(|message| {
+            message.conversation_id == timeline.conversation_id
+                && crate::domain::thread_view::reply_root(message) == Some(root_id)
+        }));
+    }
 
     messages.sort_by_key(|message| message.id.0.parse::<u64>().unwrap_or(0));
     let mut seen_ids = HashSet::new();

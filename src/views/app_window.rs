@@ -361,6 +361,9 @@ pub struct AppWindow {
     jump_to_message_active: bool,
     last_thread_reply_count: usize,
     pending_thread_scroll_to_bottom: bool,
+    /// A jump landed on a reply kept out of the conversation: open its thread
+    /// (without toggling it closed) on the next render.
+    pending_open_thread: Option<MessageId>,
     sidebar_conversation_avatars: HashMap<String, SidebarAvatar>,
     /// Second lines of the Previews sidebar style, by conversation id.
     sidebar_previews: HashMap<String, crate::models::sidebar_preview::SidebarPreview>,
@@ -1070,6 +1073,7 @@ impl AppWindow {
             jump_to_message_active: false,
             last_thread_reply_count,
             pending_thread_scroll_to_bottom: false,
+            pending_open_thread: None,
             sidebar_conversation_avatars: HashMap::new(),
             sidebar_previews: HashMap::new(),
             sidebar_typing: HashMap::new(),
@@ -4971,6 +4975,7 @@ impl AppWindow {
             &snapshot.backend.user_presences,
             current_user_id.as_ref(),
             current_user_avatar.as_deref(),
+            self.models.keep_thread_replies_out(),
         );
         let timeline_rows_changed =
             conversation_changed || self.sync_cache.timeline_rows_sig != Some(timeline_rows_sig);
@@ -4981,9 +4986,18 @@ impl AppWindow {
             let mut previous_message: Option<(UserId, Option<i64>, bool)> = None;
             let mut day_dividers =
                 crate::models::timeline_model::DayDividers::new(chrono::Local::now().date_naive());
+            // With "Keep thread replies out of the conversation" on, these replies
+            // show only in their thread; their rows still feed the reply line.
+            let kept_out = crate::domain::thread_view::replies_kept_out(
+                &timeline_messages,
+                self.models.keep_thread_replies_out(),
+            );
+            let mut kept_out_rows: Vec<crate::models::timeline_model::TimelineRow> = Vec::new();
 
             for message in &timeline_messages {
-                let renders = !is_non_text_placeholder_message(message)
+                let is_kept_out = kept_out.contains(&message.id);
+                let renders = !is_kept_out
+                    && !is_non_text_placeholder_message(message)
                     && !matches!(message.event, Some(ChatEvent::MessageDeleted { .. }));
                 // Open each local calendar day with a divider; the row timestamps
                 // then only need the time of day.
@@ -5116,7 +5130,7 @@ impl AppWindow {
                     },
                 );
 
-                rows.push(crate::models::timeline_model::TimelineRow::Message(
+                let row = crate::models::timeline_model::TimelineRow::Message(
                     crate::models::timeline_model::MessageRow {
                         author: crate::domain::user::UserSummary {
                             id: message.author_id.clone(),
@@ -5129,7 +5143,12 @@ impl AppWindow {
                         message: message.clone(),
                         show_header,
                     },
-                ));
+                );
+                if is_kept_out {
+                    kept_out_rows.push(row);
+                    continue;
+                }
+                rows.push(row);
                 previous_message = Some((
                     message.author_id.clone(),
                     message.timestamp_ms,
@@ -5146,9 +5165,22 @@ impl AppWindow {
                 );
             }
 
+            crate::models::timeline_model::settle_kept_out_replies(&mut rows, &kept_out_rows);
             self.models.timeline.rows = rows;
+            // Summaries count kept-out replies too; with the setting off there are
+            // none, so this is the same input as before.
             self.models.timeline.thread_summaries =
-                crate::models::timeline_model::thread_summaries(&self.models.timeline.rows);
+                crate::models::timeline_model::thread_summaries_of(
+                    self.models.timeline.rows.iter().chain(kept_out_rows.iter()),
+                );
+            self.models.timeline.kept_out_messages = kept_out_rows
+                .into_iter()
+                .filter_map(|row| match row {
+                    crate::models::timeline_model::TimelineRow::Message(row) => Some(row.message),
+                    _ => None,
+                })
+                .collect();
+            self.models.timeline.kept_out_replies = kept_out;
             self.sync_timeline_list_state_len(self.models.timeline.rows.len());
             if let Some(anchor_message_id) = timeline_anchor_message_id.as_ref()
                 && self.models.timeline.pending_scroll_target.is_none()
@@ -5262,9 +5294,28 @@ impl AppWindow {
     }
 
     fn apply_pending_timeline_scroll_target(&mut self) {
-        let Some(target_message_id) = self.models.timeline.pending_scroll_target.clone() else {
+        let Some(mut target_message_id) = self.models.timeline.pending_scroll_target.clone() else {
             return;
         };
+        // A reply kept out of the conversation lives in its thread: land on its
+        // parent and open the thread there, so the jump always arrives somewhere.
+        if self
+            .models
+            .timeline
+            .kept_out_replies
+            .contains(&target_message_id)
+            && let Some(root_id) = self
+                .models
+                .timeline
+                .kept_out_messages
+                .iter()
+                .find(|message| message.id == target_message_id)
+                .and_then(crate::domain::thread_view::reply_root)
+                .cloned()
+        {
+            self.pending_open_thread = Some(root_id.clone());
+            target_message_id = root_id;
+        }
         let Some(row_index) =
             timeline_row_index_for_message(&self.models.timeline.rows, &target_message_id)
         else {
@@ -6374,6 +6425,22 @@ impl AppWindow {
         self.refresh(cx);
     }
 
+    /// Opens a thread and keeps it open: unlike `open_thread`, never closes the
+    /// panel when that thread is already showing.
+    pub(crate) fn open_thread_showing(
+        &mut self,
+        root_id: MessageId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.models.navigation.right_pane == RightPaneMode::Thread
+            && self.models.thread_pane.root_message_id.as_ref() == Some(&root_id)
+        {
+            return;
+        }
+        self.open_thread(root_id, window, cx);
+    }
+
     fn ensure_message_binding_for_active_conversation(&mut self, message_id: &MessageId) {
         if self
             .app_store
@@ -7386,6 +7453,18 @@ impl AppWindow {
         }
         if self.models.set_show_right_pane(show) {
             self.persist_settings();
+            // Kept-out thread replies return to the conversation when the side
+            // panel goes away, and leave again when it comes back.
+            self.sync_models_from_store();
+            self.refresh(cx);
+        }
+    }
+
+    pub(crate) fn set_thread_replies_in_thread_only(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.models.set_thread_replies_in_thread_only(on) {
+            self.persist_settings();
+            // The conversation's rows depend on it; rebuild them now.
+            self.sync_models_from_store();
             self.refresh(cx);
         }
     }
@@ -10564,6 +10643,9 @@ pub(super) fn window_exit_observer(
 impl Render for AppWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let render_t0 = Instant::now();
+        if let Some(root_id) = self.pending_open_thread.take() {
+            self.open_thread_showing(root_id, window, cx);
+        }
         if self.models.navigation.right_pane != RightPaneMode::Details {
             for select in &self.notification_selects {
                 select.update(cx, |select, cx| select.close(cx));
@@ -12210,8 +12292,10 @@ fn timeline_rows_input_signature(
     user_presences: &HashMap<UserId, crate::domain::presence::Presence>,
     current_user_id: Option<&UserId>,
     current_user_avatar: Option<&str>,
+    keep_thread_replies_out: bool,
 ) -> u64 {
     let mut sig = SIG_SEED;
+    mix_sig_bool(&mut sig, keep_thread_replies_out);
     if let Some(conversation_id) = conversation_id {
         mix_sig(&mut sig, 1);
         mix_sig_str(&mut sig, &conversation_id.0);

@@ -523,7 +523,10 @@ fn e4_message_ids_compare_as_numbers_not_text() {
     ];
     assert_eq!(new_reply_count(&replies, Some(&id("9")), &user("maya")), 2);
     assert_eq!(new_reply_count(&replies, Some(&id("10")), &user("maya")), 1);
-    assert_eq!(new_reply_count(&replies, Some(&id("100")), &user("maya")), 0);
+    assert_eq!(
+        new_reply_count(&replies, Some(&id("100")), &user("maya")),
+        0
+    );
 
     // A mark of "10" must cover reply "9".
     let older = vec![reply("9", "theo", "8")];
