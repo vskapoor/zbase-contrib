@@ -30,6 +30,7 @@ pub mod settings_window;
 pub mod sidebar;
 pub mod splash;
 mod text_menu;
+pub mod threads;
 pub mod timeline;
 pub mod tooltip;
 pub mod truncated_line;

@@ -175,7 +175,11 @@ pub struct AppModels {
     quick_switcher_search_corpus_revision: u64,
     quick_switcher_search_corpus_dirty: bool,
     composer_drafts: HashMap<ConversationId, ComposerDraftSnapshot>,
-    thread_reply_drafts: HashMap<MessageId, ThreadReplyDraftSnapshot>,
+    /// Thread reply drafts by conversation and thread (G3, F5: Keybase numbers
+    /// messages per conversation).
+    thread_reply_drafts: HashMap<(ConversationId, MessageId), ThreadReplyDraftSnapshot>,
+    /// The conversation of the thread open in the panel, fixed when it opens.
+    thread_draft_conversation: Option<ConversationId>,
     pending_send_outcomes: HashMap<MessageId, bool>,
     send_attempt_count: usize,
 }
@@ -282,6 +286,7 @@ impl AppModels {
             quick_switcher_search_corpus_dirty: false,
             composer_drafts: HashMap::new(),
             thread_reply_drafts: HashMap::new(),
+            thread_draft_conversation: None,
             pending_send_outcomes: HashMap::new(),
             send_attempt_count: 0,
         };
@@ -436,7 +441,13 @@ impl AppModels {
             self.thread_pane.replies.clear();
         }
         self.thread_pane.root_message_id = Some(root_id.clone());
-        if let Some(saved) = self.thread_reply_drafts.get(&root_id).cloned() {
+        let conversation_id = self.timeline.conversation_id.clone();
+        self.thread_draft_conversation = Some(conversation_id.clone());
+        if let Some(saved) = self
+            .thread_reply_drafts
+            .get(&(conversation_id, root_id.clone()))
+            .cloned()
+        {
             self.thread_pane.reply_draft = saved.text;
             self.thread_pane.reply_attachments = saved.attachments;
             self.thread_pane.reply_autocomplete = None;
@@ -1169,9 +1180,8 @@ impl AppModels {
             || self.composer_drafts.iter().any(|(id, draft)| {
                 id != &self.composer.conversation_id && !draft.attachments.is_empty()
             })
-            || self.thread_reply_drafts.iter().any(|(id, draft)| {
-                Some(id) != self.thread_pane.root_message_id.as_ref()
-                    && !draft.attachments.is_empty()
+            || self.thread_reply_drafts.iter().any(|(key, draft)| {
+                Some(key) != self.open_thread_draft_key().as_ref() && !draft.attachments.is_empty()
             })
         {
             return Some(
@@ -1217,8 +1227,8 @@ impl AppModels {
             return;
         }
         self.thread_pane.reply_draft = text;
-        if let Some(root_id) = self.thread_pane.root_message_id.as_ref()
-            && let Some(snapshot) = self.thread_reply_drafts.get_mut(root_id)
+        if let Some(key) = self.open_thread_draft_key()
+            && let Some(snapshot) = self.thread_reply_drafts.get_mut(&key)
         {
             snapshot.text = self.thread_pane.reply_draft.clone();
         } else {
@@ -2189,13 +2199,22 @@ impl AppModels {
         );
     }
 
+    /// The open thread's draft key: its conversation, fixed when it opened,
+    /// and its first message.
+    pub(crate) fn open_thread_draft_key(&self) -> Option<(ConversationId, MessageId)> {
+        Some((
+            self.thread_draft_conversation.clone()?,
+            self.thread_pane.root_message_id.clone()?,
+        ))
+    }
+
     fn store_current_thread_draft(&mut self) {
-        let Some(root_id) = self.thread_pane.root_message_id.clone() else {
+        let Some(key) = self.open_thread_draft_key() else {
             return;
         };
 
         self.thread_reply_drafts.insert(
-            root_id,
+            key,
             ThreadReplyDraftSnapshot {
                 text: self.thread_pane.reply_draft.clone(),
                 attachments: self.thread_pane.reply_attachments.clone(),

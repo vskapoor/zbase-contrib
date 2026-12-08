@@ -347,6 +347,19 @@ enum ToolbarAction {
 /// What the toolbar above the list reflects about the window: whether history
 /// can go back or forward, whether a utility page (Search) is showing, and
 /// which sidebar menu is open.
+/// Element and hover id of the Threads row.
+pub const THREADS_ROW_ID: &str = "sidebar-threads";
+
+/// G3: what the Threads row at the top of the list shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ThreadsRowState {
+    /// Threads with replies the person has not seen, from a successful read.
+    pub with_new_replies: usize,
+    /// The last read failed: the row shows a warning mark, never a bare row
+    /// that reads as "nothing new" (F2).
+    pub failed: bool,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SidebarChrome {
     pub update_available: bool,
@@ -355,6 +368,7 @@ pub struct SidebarChrome {
     pub can_go_forward: bool,
     pub search_open: bool,
     pub menu: Option<SidebarMenu>,
+    pub threads: ThreadsRowState,
 }
 
 struct ToolbarButton {
@@ -486,6 +500,8 @@ pub trait SidebarHost: SidebarRowHost {
     fn sidebar_toggle_quick_switcher(&mut self, window: &mut Window, cx: &mut Context<Self>);
     fn sidebar_open_new_chat(&mut self, window: &mut Window, cx: &mut Context<Self>);
     fn sidebar_open_preferences(&mut self, window: &mut Window, cx: &mut Context<Self>);
+    /// G3: opens the Threads view.
+    fn sidebar_open_threads(&mut self, window: &mut Window, cx: &mut Context<Self>);
     /// Opens the signed-in user's own profile.
     fn sidebar_open_own_profile(&mut self, window: &mut Window, cx: &mut Context<Self>);
     /// Opens `menu`, or closes it when it is already open.
@@ -659,6 +675,15 @@ impl Sidebar {
                 chrome,
                 cx,
             ))
+            // G3 (E1): Threads sits at the top of the list, above "Recent",
+            // in both layouts, as in Slack.
+            .child(Self::render_threads_row(
+                chrome.threads,
+                matches!(current_route, Route::Threads { .. }),
+                hovered_row == Some(THREADS_ROW_ID),
+                look,
+                cx,
+            ))
             .when(sidebar.mode == SidebarMode::Recent, |root| {
                 root.child(
                     div()
@@ -696,6 +721,94 @@ impl Sidebar {
                 chrome.menu == Some(SidebarMenu::Identity),
                 cx,
             ))
+            .into_any_element()
+    }
+
+    /// G3 (E1, F2): the Threads row. A count of threads with new replies from a
+    /// successful read; after a failed read, a warning mark instead.
+    fn render_threads_row<H: SidebarHost>(
+        state: ThreadsRowState,
+        selected: bool,
+        hovered: bool,
+        _look: RowLook,
+        cx: &mut Context<H>,
+    ) -> AnyElement {
+        let count = u32::try_from(state.with_new_replies).unwrap_or(u32::MAX);
+        let activity = RowActivity {
+            unread: count,
+            badge: count,
+            mention: false,
+            muted: false,
+            is_unread: count > 0,
+        };
+        let colors = RowColors::new(selected, hovered, &activity);
+        let emphasized = !selected && activity.is_unread();
+        let label = if state.failed {
+            "Threads, couldn't load threads".to_string()
+        } else if count > 0 {
+            format!("Threads, {count} with new replies")
+        } else {
+            "Threads".to_string()
+        };
+        div()
+            .id(THREADS_ROW_ID)
+            .relative()
+            .mt(px(FIRST_SECTION_GAP_PX))
+            .h(px(RowLook::Compact.row_px()))
+            .w_full()
+            .flex_shrink_0()
+            .px(px(ROW_INSET_PX))
+            .flex()
+            .items_center()
+            .gap(px(LEAD_GAP_PX))
+            .rounded(px(6.))
+            .cursor_pointer()
+            .when_some(colors.background, |row, background| row.bg(background))
+            .when(colors.raised, |row| row.shadow(sidebar_card_shadow()))
+            .tooltip(crate::views::tooltip::TextTooltip::single_line(label))
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                this.sidebar_set_row_hovered(THREADS_ROW_ID.to_string(), *hovered, cx);
+            }))
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.sidebar_hide_hover_tooltip(cx);
+                this.sidebar_open_threads(window, cx);
+            }))
+            .child(
+                div()
+                    .w(px(ROW_AVATAR_SIZE_PX))
+                    .flex_shrink_0()
+                    .flex()
+                    .justify_center()
+                    .child(icon_asset(
+                        crate::views::threads::THREAD_ICON,
+                        16.,
+                        hsla_to_rgb(colors.surface.blend(colors.secondary)),
+                    )),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .text_size(typography::font_px(ROW_TEXT_SIZE_PX))
+                    .child(TruncatedLine::new(title_segments(
+                        "Threads".to_string(),
+                        None,
+                        &colors,
+                        emphasized,
+                    ))),
+            )
+            .when(state.failed, |row| {
+                row.child(div().flex_shrink_0().child(icon_asset(
+                    "assets/icons/alert-triangle.svg",
+                    14.,
+                    warning(),
+                )))
+            })
+            .when(!state.failed, |row| {
+                row.when_some(activity.indicator(selected), |row, indicator| {
+                    row.child(indicator)
+                })
+            })
             .into_any_element()
     }
 

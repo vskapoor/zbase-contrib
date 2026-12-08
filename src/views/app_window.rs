@@ -506,6 +506,7 @@ struct SidebarViewState {
     window_active: bool,
     can_go_back: bool,
     can_go_forward: bool,
+    threads_row: crate::views::sidebar::ThreadsRowState,
 }
 
 struct CachedSidebarView {
@@ -640,6 +641,7 @@ impl Render for CachedSidebarView {
             can_go_forward: self.state.can_go_forward,
             search_open: matches!(self.state.current_route, Route::Search { .. }),
             menu: self.menu,
+            threads: self.state.threads_row,
         };
         typography::with_sidebar_size(self.state.text_size, || {
             with_theme(self.state.theme, || {
@@ -759,6 +761,15 @@ impl SidebarHost for CachedSidebarView {
         window.defer(cx, move |window, cx| {
             let _ = owner.update(cx, |app_window, cx| {
                 app_window.navigate_to(Route::Preferences, window, cx);
+            });
+        });
+    }
+
+    fn sidebar_open_threads(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let owner = self.owner.clone();
+        window.defer(cx, move |window, cx| {
+            let _ = owner.update(cx, |app_window, cx| {
+                app_window.open_threads_view(window, cx);
             });
         });
     }
@@ -910,6 +921,10 @@ impl SidebarHost for AppWindow {
 
     fn sidebar_open_preferences(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.navigate_to(Route::Preferences, window, cx);
+    }
+
+    fn sidebar_open_threads(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_threads_view(window, cx);
     }
 
     fn sidebar_open_own_profile(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2683,9 +2698,9 @@ impl AppWindow {
         if let Some(thread_text) = thread_text {
             self.models.update_thread_reply_draft(thread_text.clone());
             self.last_text_input_activity = Some(Instant::now());
-            if let Some(root_id) = self.models.thread_pane.root_message_id.clone() {
+            if let Some(key) = self.open_thread_draft_key() {
                 self.dispatch_ui_action(UiAction::UpdateDraft {
-                    key: DraftKey::Thread(root_id),
+                    key,
                     text: thread_text,
                 });
             }
@@ -3795,6 +3810,15 @@ impl AppWindow {
             window_active: self.window_is_focused,
             can_go_back: !self.models.navigation.back_stack.is_empty(),
             can_go_forward: !self.models.navigation.forward_stack.is_empty(),
+            threads_row: self.threads_row_state(),
+        }
+    }
+
+    /// G3: the Threads row's count, or its warning mark after a failed read.
+    fn threads_row_state(&self) -> crate::views::sidebar::ThreadsRowState {
+        crate::views::sidebar::ThreadsRowState {
+            with_new_replies: self.models.threads_inbox.threads_with_new_replies(),
+            failed: matches!(self.models.threads_inbox, ThreadsInboxState::Failed),
         }
     }
 
@@ -5727,6 +5751,13 @@ impl AppWindow {
         {
             self.close_right_pane_state(cx);
         }
+        // G3 (E5): the thread panel always belongs to the conversation on
+        // screen, so the Threads view closes it.
+        if matches!(route, Route::Threads { .. })
+            && self.models.navigation.right_pane != RightPaneMode::Hidden
+        {
+            self.close_right_pane_state(cx);
+        }
         if route_changed {
             self.models.navigate_to(route.clone());
         }
@@ -6485,6 +6516,37 @@ impl AppWindow {
         self.refresh(cx);
     }
 
+    /// G3 (E1): the Threads view, from its row or the back button.
+    pub(crate) fn open_threads_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let route = Route::Threads {
+            workspace_id: self.models.app.active_workspace_id.clone(),
+        };
+        self.navigate_to(route, window, cx);
+    }
+
+    /// G3 (F2): "Try again" after a failed read shows Loading, then reads again.
+    pub(crate) fn retry_threads_inbox(&mut self, cx: &mut Context<Self>) {
+        self.models.threads_inbox = ThreadsInboxState::Loading;
+        self.dispatch_ui_action(UiAction::ReloadThreadsInbox);
+        self.refresh(cx);
+    }
+
+    /// G3 (E5): a card's Open, "Show N more replies" or "Reply…" goes to the
+    /// thread's conversation at its first message, with the thread open and its
+    /// reply box focused. Going there is the person's own navigation, exactly as
+    /// clicking the conversation in the list.
+    pub(crate) fn open_thread_from_threads(
+        &mut self,
+        conversation_id: ConversationId,
+        root_id: MessageId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_message(&conversation_id, root_id.clone(), window, cx);
+        self.pending_open_thread = Some(root_id);
+        self.refresh(cx);
+    }
+
     /// Opens a thread and keeps it open: unlike `open_thread`, never closes the
     /// panel when that thread is already showing.
     pub(crate) fn open_thread_showing(
@@ -7023,10 +7085,9 @@ impl AppWindow {
         }
         let thread_text = self.thread_input.read(cx).text();
         self.models.update_thread_reply_draft(thread_text.clone());
-        let Some(root_id) = self.models.thread_pane.root_message_id.clone() else {
+        let Some(draft_key) = self.open_thread_draft_key() else {
             return;
         };
-        let draft_key = DraftKey::Thread(root_id);
         let store_draft_matches = self
             .app_store
             .snapshot()
@@ -8159,13 +8220,18 @@ impl AppWindow {
             UploadTarget::Composer => Some(DraftKey::Conversation(
                 self.models.composer.conversation_id.clone(),
             )),
-            UploadTarget::Thread => self
-                .models
-                .thread_pane
-                .root_message_id
-                .clone()
-                .map(DraftKey::Thread),
+            UploadTarget::Thread => self.open_thread_draft_key(),
         }
+    }
+
+    /// G3 (F5): the draft key of the thread open in the panel, which always
+    /// belongs to the conversation on screen.
+    fn open_thread_draft_key(&self) -> Option<DraftKey> {
+        let (conversation_id, root_id) = self.models.open_thread_draft_key()?;
+        Some(DraftKey::Thread {
+            conversation_id,
+            root_id,
+        })
     }
 
     pub(crate) fn file_upload_send_current(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -11016,6 +11082,7 @@ impl Render for AppWindow {
                                             Route::Search { .. }
                                         ),
                                         menu: None,
+                                        threads: self.threads_row_state(),
                                     },
                                     cx,
                                 )
@@ -11639,6 +11706,10 @@ fn mix_sig_route(sig: &mut u64, route: &Route) {
         }
         Route::Activity { workspace_id } => {
             mix_sig(sig, 5);
+            mix_sig_str(sig, &workspace_id.0);
+        }
+        Route::Threads { workspace_id } => {
+            mix_sig(sig, 8);
             mix_sig_str(sig, &workspace_id.0);
         }
         Route::Preferences => {

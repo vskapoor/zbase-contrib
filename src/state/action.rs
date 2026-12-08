@@ -12,7 +12,12 @@ use super::state::TimelineKey;
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum DraftKey {
     Conversation(ConversationId),
-    Thread(MessageId),
+    /// A reply draft in a thread. Keybase numbers messages per conversation,
+    /// so the conversation is part of the key (G3, F5).
+    Thread {
+        conversation_id: ConversationId,
+        root_id: MessageId,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -49,6 +54,8 @@ pub enum UiAction {
         root_id: MessageId,
     },
     CloseRightPane,
+    /// G3: read the Threads list again ("Try again"). Only a local read.
+    ReloadThreadsInbox,
     SetSidebarFilter(String),
     /// The name style changed: rebuild labels that name people.
     RefreshPeopleNames,

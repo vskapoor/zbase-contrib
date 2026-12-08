@@ -1453,6 +1453,7 @@ impl AppModels {
             quick_switcher_search_corpus_dirty: false,
             composer_drafts: HashMap::new(),
             thread_reply_drafts: HashMap::new(),
+            thread_draft_conversation: None,
             pending_send_outcomes: HashMap::new(),
             send_attempt_count: 0,
         };
@@ -1523,7 +1524,10 @@ impl AppModels {
                 self.search.highlighted_index = (!self.search.results.is_empty()).then_some(0);
                 self.set_right_pane(RightPaneMode::Hidden);
             }
-            Route::Activity { .. } | Route::Preferences | Route::WorkspaceHome { .. } => {
+            Route::Activity { .. }
+            | Route::Threads { .. }
+            | Route::Preferences
+            | Route::WorkspaceHome { .. } => {
                 self.set_right_pane(RightPaneMode::Hidden);
             }
             Route::ActiveCall { .. } => {

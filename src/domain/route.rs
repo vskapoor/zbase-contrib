@@ -20,6 +20,10 @@ pub enum Route {
     Activity {
         workspace_id: WorkspaceId,
     },
+    /// G3: every thread the person is in, in the main panel.
+    Threads {
+        workspace_id: WorkspaceId,
+    },
     Preferences,
     ActiveCall {
         workspace_id: WorkspaceId,
@@ -44,6 +48,7 @@ impl Route {
             Self::DirectMessage { dm_id, .. } => format!("dm:{}", dm_id.0),
             Self::Search { query, .. } => format!("search:{query}"),
             Self::Activity { .. } => "activity".to_string(),
+            Self::Threads { .. } => "threads".to_string(),
             Self::Preferences => "preferences".to_string(),
             Self::ActiveCall { call_id, .. } => format!("call:{}", call_id.0),
         }
