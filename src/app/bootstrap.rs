@@ -60,6 +60,7 @@ pub fn run() {
             .detach();
         }
         open_main_window(cx);
+        crate::util::memory_relief::start();
         if let Some(mut clicks) = crate::services::notifications_service::start() {
             cx.spawn(async move |cx| {
                 while let Some(click) = clicks.recv().await {

@@ -1677,7 +1677,7 @@ impl AppWindow {
         let events = self.take_catch_up_events(events);
         let mut needs_catch_up_refresh = events.len() != before_catch_up;
         needs_catch_up_refresh |= self.drain_catch_up(cx);
-        let mut needs_refresh = self.drain_video_decode_results();
+        let mut needs_refresh = self.drain_video_decode_results(cx);
         needs_refresh |= self.drain_og_fetch_results();
         if self.giphy.drain() {
             needs_refresh = true;
@@ -2082,35 +2082,47 @@ impl AppWindow {
         self.refresh(cx);
     }
 
-    fn drain_video_decode_results(&mut self) -> bool {
+    fn drain_video_decode_results(&mut self, cx: &mut Context<Self>) -> bool {
         let mut changed = false;
+        let mut released = Vec::new();
         while let Ok(outcome) = self.video_result_receiver.try_recv() {
             self.video_pending_urls.remove(&outcome.cache_key);
             if let Some(render_image) = outcome.render_image {
-                self.insert_video_render_cache_entry(outcome.cache_key, render_image);
+                released
+                    .extend(self.insert_video_render_cache_entry(outcome.cache_key, render_image));
                 changed = true;
             }
+        }
+        if !released.is_empty() {
+            // A decoded video keeps one atlas tile per painted frame. Dropping
+            // the cache entry alone frees only the CPU frames; the tiles stay
+            // in every window's sprite atlas until removed. Deferred so no
+            // window is mid-update and every atlas is reachable.
+            cx.defer(move |cx| {
+                for image in released {
+                    cx.drop_image(image, None);
+                }
+            });
         }
         changed
     }
 
+    /// Caches a decoded video and returns the images it displaced (an older
+    /// decode of the same key, or the least recently added entries past the
+    /// cap), whose atlas tiles the caller must release.
     fn insert_video_render_cache_entry(
         &mut self,
         cache_key: String,
         render_image: Arc<RenderImage>,
-    ) {
-        let is_new_key = !self.video_render_cache.contains_key(&cache_key);
-        self.video_render_cache
-            .insert(cache_key.clone(), render_image);
-        if is_new_key {
-            self.video_cache_order.push_back(cache_key);
-        }
-        while self.video_cache_order.len() > MAX_VIDEO_RENDER_CACHE_ENTRIES {
-            if let Some(evicted_key) = self.video_cache_order.pop_front() {
-                self.video_render_cache.remove(&evicted_key);
-                self.video_pending_urls.remove(&evicted_key);
-            }
-        }
+    ) -> Vec<Arc<RenderImage>> {
+        insert_bounded_video_render(
+            &mut self.video_render_cache,
+            &mut self.video_cache_order,
+            &mut self.video_pending_urls,
+            cache_key,
+            render_image,
+            MAX_VIDEO_RENDER_CACHE_ENTRIES,
+        )
     }
 
     fn schedule_video_preview_decodes_for_messages(&mut self, messages: &[MessageRecord]) {
@@ -13505,6 +13517,39 @@ pub(crate) fn video_preview_cache_key(url: &str) -> String {
     url.trim().to_ascii_lowercase()
 }
 
+/// Caches a decoded video under `cache_key`, keeping at most `cap` entries.
+/// Returns the images it displaced (an older decode of the same key, or the
+/// least recently added entries past the cap) so the caller can release
+/// their atlas tiles.
+fn insert_bounded_video_render(
+    cache: &mut HashMap<String, Arc<RenderImage>>,
+    order: &mut VecDeque<String>,
+    pending: &mut HashSet<String>,
+    cache_key: String,
+    render_image: Arc<RenderImage>,
+    cap: usize,
+) -> Vec<Arc<RenderImage>> {
+    let mut released = Vec::new();
+    match cache.insert(cache_key.clone(), render_image.clone()) {
+        Some(previous) => {
+            if !Arc::ptr_eq(&previous, &render_image) {
+                released.push(previous);
+            }
+        }
+        None => order.push_back(cache_key),
+    }
+    while order.len() > cap {
+        let Some(evicted_key) = order.pop_front() else {
+            break;
+        };
+        if let Some(evicted) = cache.remove(&evicted_key) {
+            released.push(evicted);
+        }
+        pending.remove(&evicted_key);
+    }
+    released
+}
+
 fn spawn_video_preview_decode(
     cache_key: String,
     video_url: String,
@@ -13697,6 +13742,80 @@ mod tests {
         message::{ChatEvent, MessageFragment, MessageRecord, MessageSendState},
     };
     use crate::models::{navigation_model::RightPaneMode, overlay_model::OverlayModel};
+
+    #[test]
+    fn evicted_and_replaced_video_previews_are_returned_for_release() {
+        use std::{
+            collections::{HashSet, VecDeque},
+            sync::Arc,
+        };
+
+        use gpui_kit::RenderImage;
+        use image::{Frame, RgbaImage};
+
+        use super::insert_bounded_video_render;
+
+        let video = || Arc::new(RenderImage::new(vec![Frame::new(RgbaImage::new(2, 2))]));
+        let mut cache = HashMap::new();
+        let mut order = VecDeque::new();
+        let mut pending = HashSet::new();
+        let a = video();
+        let b = video();
+        let c = video();
+
+        for (key, image) in [("a", &a), ("b", &b)] {
+            let released = insert_bounded_video_render(
+                &mut cache,
+                &mut order,
+                &mut pending,
+                key.to_string(),
+                image.clone(),
+                2,
+            );
+            assert!(released.is_empty(), "nothing displaced under the cap");
+        }
+
+        // Past the cap: the oldest entry leaves and comes back for release.
+        pending.insert("a".to_string());
+        let released = insert_bounded_video_render(
+            &mut cache,
+            &mut order,
+            &mut pending,
+            "c".to_string(),
+            c.clone(),
+            2,
+        );
+        assert_eq!(released.len(), 1);
+        assert!(Arc::ptr_eq(&released[0], &a));
+        assert!(!cache.contains_key("a") && !pending.contains("a"));
+        assert_eq!(order, VecDeque::from(["b".to_string(), "c".to_string()]));
+
+        // A new decode of a cached key replaces it and releases the old one.
+        let b2 = video();
+        let released = insert_bounded_video_render(
+            &mut cache,
+            &mut order,
+            &mut pending,
+            "b".to_string(),
+            b2.clone(),
+            2,
+        );
+        assert_eq!(released.len(), 1);
+        assert!(Arc::ptr_eq(&released[0], &b));
+        assert!(Arc::ptr_eq(&cache["b"], &b2));
+        assert_eq!(order.len(), 2);
+
+        // Re-inserting the very same image releases nothing.
+        let released = insert_bounded_video_render(
+            &mut cache,
+            &mut order,
+            &mut pending,
+            "b".to_string(),
+            b2.clone(),
+            2,
+        );
+        assert!(released.is_empty());
+    }
 
     #[test]
     fn right_pane_resize_stays_within_window() {

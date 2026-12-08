@@ -882,6 +882,19 @@ pub fn link_preview_image_source(source: &str) -> ImageSource {
     }
 }
 
+/// A link preview's image drawn in a `width` by `height` point box. A
+/// downloaded still image is pre-scaled to the device pixels it covers, like
+/// attachments, rather than kept at full size (often 1200 px wide) for the
+/// app's lifetime; GIFs and remote URLs keep the plain loader.
+pub fn link_preview_display_source(source: &str, width: f32, height: f32) -> ImageSource {
+    scaled_image::scaled_for_box(
+        link_preview_image_source(source),
+        width,
+        height,
+        scaled_image::Fit::Contain,
+    )
+}
+
 /// A fixed-size box for an attachment's image or video thumbnail. GPUI gives an
 /// image element its natural aspect ratio, and block layout lets that override
 /// the element's height, so a tall screenshot would spill over the messages
