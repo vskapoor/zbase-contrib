@@ -82,10 +82,10 @@ pub(crate) fn composer_field(
     let tool = composer_tool;
     let send = div()
         .id(send_id)
-        .w(px(28.))
-        .h(px(28.))
+        .w(px(30.))
+        .h(px(30.))
         .flex_shrink_0()
-        .rounded(px(6.))
+        .rounded_full()
         .flex()
         .items_center()
         .justify_center()
@@ -93,7 +93,8 @@ pub(crate) fn composer_field(
             button
                 .bg(rgb(accent_strong()))
                 .cursor(CursorStyle::PointingHand)
-                .hover(|style| style.bg(rgb(accent())))
+                // Darker on hover, so the white arrow keeps its contrast.
+                .hover(|style| style.bg(rgb(crate::views::accent_pressed())))
                 .when_some(
                     state.send_notice.and_then(|notice| notice.send_tooltip),
                     |button, offline| button.tooltip(TextTooltip::single_line(offline.to_string())),
@@ -120,7 +121,11 @@ pub(crate) fn composer_field(
                 .child(send_icon(0xffffff))
         })
         .when(!state.can_send, |button| {
-            button.child(div().opacity(0.45).child(send_icon(text_secondary())))
+            // Slackbase: the send button stays ember while there is nothing to
+            // send, softened, so it reads as the place to send from.
+            button
+                .bg(rgb(crate::views::accent_soft()))
+                .child(div().opacity(0.7).child(send_icon(accent())))
         });
 
     div()

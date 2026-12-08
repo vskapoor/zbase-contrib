@@ -106,6 +106,23 @@ pub(crate) fn parse_settings(raw: &str) -> SettingsModel {
             continue;
         }
 
+        // KB-S2: only well-formed conversation keys are kept, so a damaged
+        // line can't star something the person never starred.
+        if let Some(account_id) = key.strip_prefix("starred.") {
+            let starred = value
+                .split(',')
+                .map(str::trim)
+                .filter(|entry| is_starrable_key(entry))
+                .map(str::to_string)
+                .collect::<std::collections::BTreeSet<_>>();
+            if !account_id.is_empty() && !starred.is_empty() {
+                settings
+                    .starred_conversations
+                    .insert(account_id.to_string(), starred);
+            }
+            continue;
+        }
+
         if let Some(conversation_id) = key.strip_prefix("dismissed_pinned.") {
             if !value.is_empty() {
                 settings
@@ -324,6 +341,19 @@ pub(crate) fn serialize_settings(settings: &SettingsModel) -> String {
         }
     }
 
+    let mut starred_accounts = settings.starred_conversations.iter().collect::<Vec<_>>();
+    starred_accounts.sort_by(|left, right| left.0.cmp(right.0));
+    for (account_id, starred) in starred_accounts {
+        let keys = starred
+            .iter()
+            .filter(|key| is_starrable_key(key))
+            .map(String::as_str)
+            .collect::<Vec<_>>();
+        if !account_id.trim().is_empty() && !keys.is_empty() {
+            content.push_str(&format!("starred.{account_id}={}\n", keys.join(",")));
+        }
+    }
+
     for (conversation_id, pinned_item_id) in &settings.dismissed_pinned_items {
         if !pinned_item_id.trim().is_empty() {
             content.push_str(&format!(
@@ -374,6 +404,20 @@ pub(crate) fn serialize_settings(settings: &SettingsModel) -> String {
     content
 }
 
+/// KB-S2: a starred entry is a channel or direct-message route key with an
+/// id that can't break the settings line ("channel:<id>", "dm:<id>").
+pub(crate) fn is_starrable_key(key: &str) -> bool {
+    let id = key
+        .strip_prefix("channel:")
+        .or_else(|| key.strip_prefix("dm:"));
+    id.is_some_and(|id| {
+        !id.is_empty()
+            && id
+                .chars()
+                .all(|ch| !ch.is_whitespace() && !ch.is_control() && ch != ',' && ch != '=')
+    })
+}
+
 fn parse_bool(value: &str) -> Option<bool> {
     match value {
         "true" => Some(true),
@@ -416,6 +460,49 @@ mod tests {
         assert_eq!(
             parse_settings("sidebar_mode.workspace:alice=unknown").sidebar_modes["workspace:alice"],
             SidebarMode::Grouped
+        );
+    }
+
+    #[test]
+    fn stars_round_trip_per_account_and_drop_malformed_entries() {
+        let mut settings = SettingsModel::default();
+        assert!(settings.starred_conversations.is_empty());
+        assert!(!serialize_settings(&settings).contains("starred."));
+        settings.starred_conversations.insert(
+            "ws_primary:alice".into(),
+            ["channel:conv_b".to_string(), "dm:conv_a".to_string()].into(),
+        );
+        settings.starred_conversations.insert(
+            "ws_primary:bob".into(),
+            ["channel:conv_c".to_string()].into(),
+        );
+        // An account with nothing starred writes no line.
+        settings
+            .starred_conversations
+            .insert("ws_primary:carol".into(), Default::default());
+        let serialized = serialize_settings(&settings);
+        assert!(serialized.contains("starred.ws_primary:alice=channel:conv_b,dm:conv_a\n"));
+        assert!(serialized.contains("starred.ws_primary:bob=channel:conv_c\n"));
+        assert!(!serialized.contains("carol"));
+        let parsed = parse_settings(&serialized);
+        settings.starred_conversations.remove("ws_primary:carol");
+        assert_eq!(parsed.starred_conversations, settings.starred_conversations);
+        // Settings saved before stars existed star nothing.
+        assert!(
+            parse_settings("theme=dark\n")
+                .starred_conversations
+                .is_empty()
+        );
+        // Only channel and direct-message keys survive; nothing else is starred.
+        let damaged = parse_settings(
+            "starred.ws:alice=channel:ok, dm:also_ok ,threads,search:x,channel:,dm:a b,preferences\n\
+             starred.=channel:orphan\n\
+             starred.ws:bob=junk\n",
+        );
+        assert_eq!(damaged.starred_conversations.len(), 1);
+        assert_eq!(
+            damaged.starred_conversations["ws:alice"],
+            ["channel:ok".to_string(), "dm:also_ok".to_string()].into()
         );
     }
 

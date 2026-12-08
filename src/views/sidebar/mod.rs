@@ -55,12 +55,13 @@ impl Render for DragPreview {
 
 use crate::views::tooltip::TextTooltip as SidebarTooltip;
 
-pub(super) const ROW_AVATAR_SIZE_PX: f32 = 20.;
-pub(super) const ROW_TEXT_SIZE_PX: f32 = 13.;
+// Slackbase (owner, 8 December 2026): larger rows, avatars and list text.
+pub(super) const ROW_AVATAR_SIZE_PX: f32 = 24.;
+pub(super) const ROW_TEXT_SIZE_PX: f32 = 14.;
 pub(super) const ROW_INSET_PX: f32 = 8.;
 pub(super) const ROW_GAP_PX: f32 = 2.;
-const COMPACT_ROW_HEIGHT_PX: f32 = 30.;
-const CHANNEL_ROW_HEIGHT_PX: f32 = 26.;
+const COMPACT_ROW_HEIGHT_PX: f32 = 36.;
+const CHANNEL_ROW_HEIGHT_PX: f32 = 30.;
 const LEAD_GAP_PX: f32 = 8.;
 pub(super) const SIDEBAR_PADDING_PX: f32 = 8.;
 /// The narrowest sidebars whose toolbar fits full-size buttons beside the
@@ -247,26 +248,29 @@ impl RowActivity {
         if selected || self.badge == 0 {
             return None;
         }
-        let (fill, label) = if self.attention {
-            (crate::views::attention_bg(), 0xffffff)
+        // Mentions of you and unread direct messages stay the one red (what
+        // needs you); every other count is an ember pill (Slackbase's bolder
+        // accent). White reads at 4.5:1 on both.
+        let fill = if self.attention {
+            crate::views::attention_bg()
         } else {
-            (text_primary(), crate::views::sidebar_bg())
+            crate::views::accent_strong()
         };
         Some(
             div()
                 .flex_shrink_0()
-                .h(typography::font_px(16.))
-                .min_w(typography::font_px(16.))
-                .px(px(5.))
+                .h(typography::font_px(18.))
+                .min_w(typography::font_px(18.))
+                .px(px(6.))
                 .rounded_full()
                 .bg(rgb(fill))
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_size(typography::font_px(11.))
-                .line_height(typography::font_px(16.))
+                .text_size(typography::font_px(12.))
+                .line_height(typography::font_px(18.))
                 .font_weight(FontWeight::BOLD)
-                .text_color(rgb(label))
+                .text_color(rgb(0xffffff))
                 .child(badge_label(self.badge, self.mention))
                 .into_any_element(),
         )
@@ -283,7 +287,7 @@ pub(super) fn channel_hash(colors: &RowColors, size: f32) -> AnyElement {
         .justify_center()
         .child(icon_asset(
             "assets/icons/hash.svg",
-            15.,
+            17.,
             hsla_to_rgb(colors.surface.blend(colors.secondary)),
         ))
         .into_any_element()
@@ -301,7 +305,7 @@ pub(super) fn muted_mark(color: Hsla) -> AnyElement {
         .child(
             svg()
                 .path("assets/icons/bell-off.svg")
-                .size(px(12.))
+                .size(px(13.))
                 .flex_shrink_0()
                 .text_color(color),
         )
@@ -457,17 +461,18 @@ impl ToolbarButton {
             on,
             enabled,
         } = self;
-        // Behind other windows the toggled fill fades, like native toolbar items.
-        let on_fill = tint(
-            text_primary(),
-            if crate::views::window_is_active() {
-                0.11
-            } else {
-                0.06
-            },
-        );
+        // Slackbase: a lit button is ember on a soft ember fill while the window
+        // is key; behind other windows it fades to grey, like native toolbar
+        // items.
+        let ember = crate::views::window_is_active();
+        let on_fill: Hsla = if ember {
+            rgb(crate::views::accent_soft()).into()
+        } else {
+            tint(text_primary(), 0.06)
+        };
         let icon_color = match (enabled, on) {
             (false, _) => tint(text_secondary(), 0.45),
+            (true, true) if ember => rgb(crate::views::link()).into(),
             (true, true) => rgb(text_primary()).into(),
             (true, false) => rgb(text_secondary()).into(),
         };
@@ -624,6 +629,8 @@ pub struct SidebarHandles {
     pub conversations: ScrollHandle,
     pub teams: ScrollHandle,
     pub recent: UniformListScrollHandle,
+    /// KB-S2: the Starred section, once it has more rows than room.
+    pub starred: ScrollHandle,
     split: Rc<GroupedSplit>,
 }
 
@@ -635,6 +642,7 @@ impl SidebarHandles {
             conversations: ScrollHandle::new(),
             teams: ScrollHandle::new(),
             recent: UniformListScrollHandle::new(),
+            starred: ScrollHandle::new(),
             split: Rc::new(GroupedSplit {
                 height: Cell::new(None),
                 share: Cell::new(share),
@@ -753,26 +761,32 @@ impl Sidebar {
                 look,
                 cx,
             ))
+            // KB-S2: Starred sits at the top of the list, under Threads, in
+            // both layouts, as in Slack; it is not drawn while nothing
+            // starred is listed.
+            .children(recent::render_starred(
+                sidebar,
+                conversation_avatars,
+                current_route,
+                hovered_row,
+                &handles.starred,
+                cx,
+            ))
             .when(sidebar.mode == SidebarMode::Recent, |root| {
-                root.child(
-                    div()
-                        .pt(px(FIRST_SECTION_GAP_PX))
-                        .h(px(
-                            FIRST_SECTION_GAP_PX + typography::sidebar_px(SECTION_HEADER_PX)
-                        ))
-                        .flex()
-                        .items_center()
-                        .child(section_label("Recent")),
-                )
-                .child(recent::render(
-                    sidebar,
-                    conversation_avatars,
-                    current_route,
-                    hovered_row,
-                    &handles.recent,
-                    chrome.reduced_motion,
-                    cx,
-                ))
+                // No "Recent" label over an empty list while Starred lists
+                // every conversation shown.
+                let recent_label = sidebar.visible_recent_rows(current_route).next().is_some()
+                    || sidebar.visible_starred_rows(current_route).next().is_none();
+                root.when(recent_label, |root| root.child(section_header("Recent")))
+                    .child(recent::render(
+                        sidebar,
+                        conversation_avatars,
+                        current_route,
+                        hovered_row,
+                        &handles.recent,
+                        chrome.reduced_motion,
+                        cx,
+                    ))
             })
             .when(sidebar.mode == SidebarMode::Grouped, |root| {
                 root.child(grouped::render(
@@ -1408,6 +1422,20 @@ pub(super) fn list_caption(text: &'static str) -> AnyElement {
         .text_size(typography::caption())
         .text_color(rgb(text_secondary()))
         .child(text)
+        .into_any_element()
+}
+
+/// A list section's label ("Starred", "Recent") with the gap above it.
+pub(super) fn section_header(title: &'static str) -> AnyElement {
+    div()
+        .flex_shrink_0()
+        .pt(px(FIRST_SECTION_GAP_PX))
+        .h(px(
+            FIRST_SECTION_GAP_PX + typography::sidebar_px(SECTION_HEADER_PX)
+        ))
+        .flex()
+        .items_center()
+        .child(section_label(title))
         .into_any_element()
 }
 

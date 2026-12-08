@@ -13,6 +13,8 @@ actions!(
         SortSidebarByRecent,
         GroupSidebarByTeam,
         ToggleSidebarUnreadOnly,
+        // KB-S2: star or unstar the open conversation (Option-Command-S).
+        ToggleStarConversation,
         ToggleThreadPane,
         ToggleMembersPane,
         ToggleDetailsPane,
