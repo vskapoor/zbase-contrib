@@ -21,6 +21,9 @@ pub struct VideoPreviewCache {
     order: VecDeque<String>,
     /// Keys of the previews on screen as of the last [`Self::set_on_screen`].
     on_screen: HashSet<String>,
+    /// Keys whose fetch or decode failed while on screen, so they are not
+    /// tried again on every poll; forgotten once they leave the screen.
+    failed: HashSet<String>,
     cap: usize,
 }
 
@@ -30,17 +33,26 @@ impl VideoPreviewCache {
             entries: HashMap::new(),
             order: VecDeque::new(),
             on_screen: HashSet::new(),
+            failed: HashSet::new(),
             cap,
         }
+    }
+
+    /// Whether a preview on screen should be decoded: not already kept, and
+    /// not failed since it came on screen.
+    pub fn needs_decode(&self, key: &str) -> bool {
+        !self.entries.contains_key(key) && !self.failed.contains(key)
+    }
+
+    /// Records that a preview's fetch or decode failed. It is not asked for
+    /// again until it has left the screen and come back.
+    pub fn mark_failed(&mut self, key: String) {
+        self.failed.insert(key);
     }
 
     /// The decoded previews by key, for drawing.
     pub fn entries(&self) -> &HashMap<String, Arc<RenderImage>> {
         &self.entries
-    }
-
-    pub fn contains(&self, key: &str) -> bool {
-        self.entries.contains_key(key)
     }
 
     /// Records which previews are on screen now: they become the most recently
@@ -52,6 +64,7 @@ impl VideoPreviewCache {
             .partition(|key| on_screen.contains(key));
         self.order = rest;
         self.order.extend(shown);
+        self.failed.retain(|key| on_screen.contains(key));
         self.on_screen = on_screen;
         self.evict_offscreen_past_cap()
     }
@@ -229,7 +242,7 @@ mod tests {
                     [top, top + 1].iter().map(|i| i.to_string()).collect();
                 cache.set_on_screen(on_screen.clone());
                 for key in &on_screen {
-                    if !cache.contains(key) {
+                    if cache.needs_decode(key) {
                         decodes += 1;
                         let (image, _) = previews[key.parse::<usize>().unwrap()];
                         cache.insert(key.clone(), image.clone());
@@ -249,7 +262,7 @@ mod tests {
                     [top, top + 1].iter().map(|i| i.to_string()).collect();
                 cache.set_on_screen(on_screen.clone());
                 for key in &on_screen {
-                    if !cache.contains(key) {
+                    if cache.needs_decode(key) {
                         redecodes += 1;
                         let (image, _) = previews[key.parse::<usize>().unwrap()];
                         cache.insert(key.clone(), image.clone());
@@ -262,6 +275,24 @@ mod tests {
                 peak as f64 / 1e6
             );
         }
+    }
+
+    #[test]
+    fn a_failed_preview_is_not_retried_until_it_leaves_the_screen_and_returns() {
+        let mut cache = VideoPreviewCache::new(3);
+        cache.set_on_screen(set(&["a"]));
+        assert!(cache.needs_decode("a"));
+        cache.mark_failed("a".into());
+        // Still on screen, poll after poll: not asked for again.
+        cache.set_on_screen(set(&["a"]));
+        assert!(!cache.needs_decode("a"));
+        // Scrolled away and back: one more try.
+        cache.set_on_screen(set(&["b"]));
+        cache.set_on_screen(set(&["a"]));
+        assert!(cache.needs_decode("a"));
+        // A kept preview never needs decoding.
+        cache.insert("a".into(), video());
+        assert!(!cache.needs_decode("a"));
     }
 
     #[test]
