@@ -4,7 +4,7 @@ use crate::domain::{
     message::{EmojiSourceRef, MessageRecord},
     user::UserSummary,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Debug)]
 pub struct InlineEmojiRender {
@@ -111,6 +111,46 @@ pub struct TimelineModel {
     /// A thread root whose header is scrolled above the viewport while the rest
     /// of it still shows, so its reply summary names whose message it follows.
     pub clipped_thread_root_id: Option<MessageId>,
+    /// Replies shown only in their thread ("Keep thread replies out of the
+    /// conversation"); empty while the setting is off.
+    pub kept_out_replies: HashSet<MessageId>,
+    /// The kept-out replies themselves, so the thread panel can always show
+    /// them even when its own read of the thread fails or comes back short.
+    pub kept_out_messages: Vec<MessageRecord>,
+}
+
+/// After the rows are built with some replies kept out: each parent's reply
+/// line counts at least the replies kept out of view, so every kept-out reply
+/// stays reachable from its parent, and a "New messages" line with no message
+/// after it (every new message went to a thread) is dropped.
+pub fn settle_kept_out_replies(rows: &mut Vec<TimelineRow>, kept_out_rows: &[TimelineRow]) {
+    if kept_out_rows.is_empty() {
+        return;
+    }
+    let mut kept_per_root: HashMap<MessageId, u32> = HashMap::new();
+    for row in kept_out_rows {
+        if let TimelineRow::Message(row) = row
+            && let Some(root) = crate::domain::thread_view::reply_root(&row.message)
+        {
+            *kept_per_root.entry(root.clone()).or_default() += 1;
+        }
+    }
+    for row in rows.iter_mut() {
+        if let TimelineRow::Message(row) = row
+            && let Some(kept) = kept_per_root.get(&row.message.id)
+        {
+            row.message.thread_reply_count = row.message.thread_reply_count.max(*kept);
+        }
+    }
+    if let Some(divider) = rows
+        .iter()
+        .position(|row| matches!(row, TimelineRow::UnreadDivider(_)))
+        && !rows[divider + 1..]
+            .iter()
+            .any(|row| matches!(row, TimelineRow::Message(_)))
+    {
+        rows.remove(divider);
+    }
 }
 
 /// The loaded replies to one thread root: distinct repliers in the order they
@@ -128,6 +168,14 @@ impl ThreadSummary {
 /// Thread summaries for every root that has loaded replies. Keybase shows
 /// replies inline, so a root's replies are the rows whose thread root it is.
 pub fn thread_summaries(rows: &[TimelineRow]) -> HashMap<MessageId, ThreadSummary> {
+    thread_summaries_of(rows.iter())
+}
+
+/// [`thread_summaries`] over any rows, such as the shown rows followed by the
+/// replies kept out of the conversation.
+pub fn thread_summaries_of<'a>(
+    rows: impl IntoIterator<Item = &'a TimelineRow>,
+) -> HashMap<MessageId, ThreadSummary> {
     let mut summaries: HashMap<MessageId, ThreadSummary> = HashMap::new();
     for row in rows {
         let TimelineRow::Message(row) = row else {
@@ -319,5 +367,73 @@ mod thread_summary_tests {
         let summary = &thread_summaries(&rows)[&MessageId::new("1")];
         assert_eq!(summary.repliers.len(), ThreadSummary::MAX_REPLIERS);
         assert_eq!(summary.last_reply_ms, Some(3));
+    }
+
+    fn reply_count(rows: &[TimelineRow], id: &str) -> u32 {
+        rows.iter()
+            .find_map(|row| match row {
+                TimelineRow::Message(row) if row.message.id.0 == id => {
+                    Some(row.message.thread_reply_count)
+                }
+                _ => None,
+            })
+            .expect("row present")
+    }
+
+    #[test]
+    fn a_parent_whose_count_is_stale_still_shows_its_kept_out_replies() {
+        let mut rows = vec![row("1", "maya", None, 100), row("5", "jun", None, 500)];
+        let kept = vec![
+            row("2", "theo", Some("1"), 200),
+            row("3", "jun", Some("1"), 300),
+        ];
+        settle_kept_out_replies(&mut rows, &kept);
+        assert_eq!(reply_count(&rows, "1"), 2);
+        assert_eq!(reply_count(&rows, "5"), 0);
+    }
+
+    #[test]
+    fn a_larger_stored_count_is_kept() {
+        let mut rows = vec![row("1", "maya", None, 100)];
+        if let TimelineRow::Message(root) = &mut rows[0] {
+            root.message.thread_reply_count = 7;
+        }
+        settle_kept_out_replies(&mut rows, &[row("2", "theo", Some("1"), 200)]);
+        assert_eq!(reply_count(&rows, "1"), 7);
+    }
+
+    #[test]
+    fn a_new_messages_line_with_only_kept_out_replies_after_it_is_dropped() {
+        let mut rows = vec![
+            row("1", "maya", None, 100),
+            TimelineRow::UnreadDivider("New messages".into()),
+        ];
+        settle_kept_out_replies(&mut rows, &[row("2", "theo", Some("1"), 200)]);
+        assert!(
+            !rows
+                .iter()
+                .any(|row| matches!(row, TimelineRow::UnreadDivider(_)))
+        );
+    }
+
+    #[test]
+    fn a_new_messages_line_before_a_shown_message_stays() {
+        let mut rows = vec![
+            row("1", "maya", None, 100),
+            TimelineRow::UnreadDivider("New messages".into()),
+            row("3", "jun", None, 300),
+        ];
+        settle_kept_out_replies(&mut rows, &[row("2", "theo", Some("1"), 200)]);
+        assert!(matches!(rows[1], TimelineRow::UnreadDivider(_)));
+    }
+
+    #[test]
+    fn with_nothing_kept_out_the_rows_are_untouched() {
+        let mut rows = vec![
+            row("1", "maya", None, 100),
+            TimelineRow::UnreadDivider("New messages".into()),
+        ];
+        settle_kept_out_replies(&mut rows, &[]);
+        assert_eq!(rows.len(), 2);
     }
 }

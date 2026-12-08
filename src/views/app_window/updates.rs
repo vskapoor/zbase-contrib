@@ -185,6 +185,7 @@ impl AppWindow {
                 id: id.0.clone(),
                 thread: false,
                 text: text.into(),
+                conversation: None,
             })
             .collect::<Vec<_>>();
         // The live composer can be newer than its navigation cache after send/cancel.
@@ -193,13 +194,18 @@ impl AppWindow {
             id: self.models.composer.conversation_id.0.clone(),
             thread: false,
             text: self.models.composer.draft_text.clone(),
+            conversation: None,
         });
         drafts.extend(self.app_store.snapshot().drafts.iter().filter_map(
             |(key, draft)| match key {
-                DraftKey::Thread(id) => Some(SavedDraft {
-                    id: id.0.clone(),
+                DraftKey::Thread {
+                    conversation_id,
+                    root_id,
+                } => Some(SavedDraft {
+                    id: root_id.0.clone(),
                     thread: true,
                     text: draft.text.clone(),
+                    conversation: Some(conversation_id.0.clone()),
                 }),
                 _ => None,
             },
@@ -294,6 +300,8 @@ impl AppWindow {
             return;
         }
         let saved = self.update_ui.resume.take().unwrap();
+        let saved_conversation = saved.conversation.clone();
+        let saved_thread = saved.thread.clone();
         if let Some(id) = saved.conversation {
             let workspace_id = WorkspaceId::new(saved.workspace);
             let route = if saved.channel {
@@ -331,17 +339,32 @@ impl AppWindow {
         }
         for draft in &saved.drafts {
             if draft.thread {
+                // G3 (F5): a thread draft needs its conversation. One saved
+                // before G3 has none; it is kept only if it was the thread open
+                // on screen, whose conversation is known.
+                let conversation = draft.conversation.clone().or_else(|| {
+                    (saved_thread.as_deref() == Some(draft.id.as_str()))
+                        .then(|| saved_conversation.clone())
+                        .flatten()
+                });
+                let Some(conversation) = conversation else {
+                    continue;
+                };
                 if self
                     .models
                     .thread_pane
                     .root_message_id
                     .as_ref()
                     .is_some_and(|id| id.0 == draft.id)
+                    && self.models.timeline.conversation_id.0 == conversation
                 {
                     self.models.update_thread_reply_draft(draft.text.clone());
                 }
                 self.dispatch_ui_action(UiAction::UpdateDraft {
-                    key: DraftKey::Thread(MessageId::new(&draft.id)),
+                    key: DraftKey::Thread {
+                        conversation_id: ConversationId::new(&conversation),
+                        root_id: MessageId::new(&draft.id),
+                    },
                     text: draft.text.clone(),
                 });
             } else {

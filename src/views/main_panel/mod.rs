@@ -56,6 +56,10 @@ impl MainPanelHost {
                 show_timeline_jump_to_bottom,
                 &models.settings,
                 &models.app.connectivity,
+                matches!(
+                    models.navigation.back_stack.last(),
+                    Some(Route::Threads { .. })
+                ),
                 cx,
             ),
             Route::Search { .. } => SearchView.render(
@@ -67,6 +71,7 @@ impl MainPanelHost {
                 cx,
             ),
             Route::Activity { .. } => InboxView.render(&models.notifications, cx),
+            Route::Threads { .. } => crate::views::threads::ThreadsView.render(models, cx),
             // Settings open in their own window; this route never stays current.
             Route::Preferences => crate::views::page_header("Settings", None, None),
             Route::ActiveCall { .. } => CallWindow.render(&models.call),

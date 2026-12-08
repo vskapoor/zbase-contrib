@@ -69,6 +69,8 @@ const THREAD_EDGE_PARENT_PREFIX: &str = "thread_edge_p2c:";
 const THREAD_EDGE_CHILD_PREFIX: &str = "thread_edge_c2p:";
 const THREAD_EDGE_MIGRATION_COMPLETE_KEY: &[u8] = b"thread_edge_migration_complete_v1";
 const THREAD_EDGE_MIGRATION_CONVERSATION_PREFIX: &str = "thread_edge_migration_conv:";
+const THREAD_SEEN_PREFIX: &str = "thread_seen:";
+const THREAD_SEEN_STARTED_KEY: &[u8] = b"thread_seen_started_ms";
 
 #[derive(Clone, Debug)]
 pub struct CachedBootstrapSeed {
@@ -1011,6 +1013,46 @@ impl LocalStore {
         Ok(direct_replies)
     }
 
+    /// G3: every message in this conversation that has at least one direct
+    /// reply in the cache. Each key is rebuilt and compared, so a conversation
+    /// whose id starts with this one's never leaks in.
+    pub fn load_thread_parent_ids(
+        &self,
+        conversation_id: &ConversationId,
+    ) -> io::Result<Vec<MessageId>> {
+        let messages_cf = self.cf(CF_MESSAGES)?;
+        let prefix = format!("{THREAD_EDGE_PARENT_PREFIX}{}:", conversation_id.0);
+        let mut seen = HashSet::new();
+        let mut parents = Vec::new();
+        let iter = self.db.iterator_cf(
+            &messages_cf,
+            IteratorMode::From(prefix.as_bytes(), Direction::Forward),
+        );
+        for item in iter {
+            let (key, _) = item.map_err(io::Error::other)?;
+            let key_text = String::from_utf8_lossy(&key);
+            let Some(rest) = key_text.strip_prefix(&prefix) else {
+                break;
+            };
+            let mut parts = rest.split(':');
+            let (Some(parent), Some(_sort), Some(child), None) =
+                (parts.next(), parts.next(), parts.next(), parts.next())
+            else {
+                continue;
+            };
+            let parent_id = MessageId::new(parent);
+            let child_id = MessageId::new(child);
+            if thread_edge_parent_key(conversation_id, &parent_id, &child_id) != key_text {
+                continue;
+            }
+            if seen.insert(parent_id.clone()) {
+                parents.push(parent_id);
+            }
+        }
+        parents.sort_by(compare_message_ids);
+        Ok(parents)
+    }
+
     pub fn load_direct_replies(
         &self,
         conversation_id: &ConversationId,
@@ -1659,6 +1701,65 @@ impl LocalStore {
             .map_err(io::Error::other)
     }
 
+    /// The newest reply the person has seen in a thread on this computer, if
+    /// a mark was ever written. Local only: never read from or sent to Keybase.
+    pub fn load_thread_seen_mark(
+        &self,
+        conversation_id: &ConversationId,
+        root_id: &MessageId,
+    ) -> io::Result<Option<MessageId>> {
+        let bytes = self
+            .db
+            .get_cf(
+                &self.cf(CF_META)?,
+                thread_seen_key(conversation_id, root_id),
+            )
+            .map_err(io::Error::other)?;
+        bytes
+            .map(|bytes| decode::<String>(&bytes).map(MessageId::new))
+            .transpose()
+    }
+
+    /// Moves a thread's seen mark forward to `newest`. A mark never moves
+    /// backwards, so a late or partial load cannot make seen replies new again.
+    pub fn advance_thread_seen_mark(
+        &self,
+        conversation_id: &ConversationId,
+        root_id: &MessageId,
+        newest: &MessageId,
+    ) -> io::Result<()> {
+        if let Some(current) = self.load_thread_seen_mark(conversation_id, root_id)?
+            && crate::domain::thread_view::compare_message_ids(&current, newest).is_ge()
+        {
+            return Ok(());
+        }
+        self.db
+            .put_cf(
+                &self.cf(CF_META)?,
+                thread_seen_key(conversation_id, root_id),
+                encode(&newest.0)?,
+            )
+            .map_err(io::Error::other)
+    }
+
+    /// When this computer started keeping thread seen marks, in milliseconds
+    /// since 1970. Written once, the first time it is asked for, and never
+    /// changed after: replies before it count as seen (E4).
+    pub fn thread_seen_started_ms(&self, now_ms: i64) -> io::Result<i64> {
+        let meta_cf = self.cf(CF_META)?;
+        if let Some(bytes) = self
+            .db
+            .get_cf(&meta_cf, THREAD_SEEN_STARTED_KEY)
+            .map_err(io::Error::other)?
+        {
+            return decode::<i64>(&bytes);
+        }
+        self.db
+            .put_cf(&meta_cf, THREAD_SEEN_STARTED_KEY, encode(&now_ms)?)
+            .map_err(io::Error::other)?;
+        Ok(now_ms)
+    }
+
     pub fn load_crawl_checkpoint(
         &self,
         conversation_id: &ConversationId,
@@ -1973,6 +2074,10 @@ fn write_thread_index_entries(
     Ok(())
 }
 
+fn thread_seen_key(conversation_id: &ConversationId, root_id: &MessageId) -> String {
+    format!("{THREAD_SEEN_PREFIX}{}:{}", conversation_id.0, root_id.0)
+}
+
 fn thread_edge_migration_conversation_key(conversation_id: &ConversationId) -> String {
     format!(
         "{THREAD_EDGE_MIGRATION_CONVERSATION_PREFIX}{}",
@@ -2123,6 +2228,100 @@ mod tests {
         ids::UserId,
         message::{BroadcastKind, MessageFragment, MessageSendState},
     };
+
+    #[test]
+    fn thread_seen_marks_only_move_forward_and_stay_per_thread() {
+        let path = temp_rocks_path("thread-seen");
+        let store = LocalStore::open_at(path.clone()).unwrap();
+        let chat = ConversationId::new("kb_conv:abcd");
+        let other = ConversationId::new("kb_conv:ef01");
+        let root = MessageId::new("5");
+        assert_eq!(store.load_thread_seen_mark(&chat, &root).unwrap(), None);
+
+        store
+            .advance_thread_seen_mark(&chat, &root, &MessageId::new("9"))
+            .unwrap();
+        // "10" is newer than "9" as a number, not as text.
+        store
+            .advance_thread_seen_mark(&chat, &root, &MessageId::new("10"))
+            .unwrap();
+        // An older mark never moves it back.
+        store
+            .advance_thread_seen_mark(&chat, &root, &MessageId::new("7"))
+            .unwrap();
+        assert_eq!(
+            store.load_thread_seen_mark(&chat, &root).unwrap(),
+            Some(MessageId::new("10"))
+        );
+        // Same root number in another conversation, and another root: no mark.
+        assert_eq!(store.load_thread_seen_mark(&other, &root).unwrap(), None);
+        assert_eq!(
+            store
+                .load_thread_seen_mark(&chat, &MessageId::new("6"))
+                .unwrap(),
+            None
+        );
+
+        drop(store);
+        let reopened = LocalStore::open_at(path.clone()).unwrap();
+        assert_eq!(
+            reopened.load_thread_seen_mark(&chat, &root).unwrap(),
+            Some(MessageId::new("10"))
+        );
+        drop(reopened);
+        let _ = std::fs::remove_dir_all(path);
+    }
+
+    #[test]
+    fn thread_parents_are_listed_per_conversation_only() {
+        let path = temp_rocks_path("thread-parents");
+        let store = LocalStore::open_at(path.clone()).unwrap();
+        let chat = ConversationId::new("kb_conv:abcd");
+        // An id that starts with the first one's, colon included.
+        let lookalike = ConversationId::new("kb_conv:abcd:x");
+        let reply = |conversation: &ConversationId, id: u64, parent: u64| {
+            let mut message = sample_message(conversation, id);
+            message.reply_to = Some(MessageId::new(parent.to_string()));
+            store.persist_message(&message).unwrap();
+        };
+        reply(&chat, 2, 1);
+        reply(&chat, 3, 2);
+        reply(&chat, 11, 10);
+        reply(&lookalike, 8, 7);
+        assert_eq!(
+            store.load_thread_parent_ids(&chat).unwrap(),
+            vec![
+                MessageId::new("1"),
+                MessageId::new("2"),
+                MessageId::new("10")
+            ]
+        );
+        assert_eq!(
+            store.load_thread_parent_ids(&lookalike).unwrap(),
+            vec![MessageId::new("7")]
+        );
+        assert!(
+            store
+                .load_thread_parent_ids(&ConversationId::new("kb_conv:none"))
+                .unwrap()
+                .is_empty()
+        );
+        drop(store);
+        let _ = std::fs::remove_dir_all(path);
+    }
+
+    #[test]
+    fn thread_seen_start_time_is_written_once() {
+        let path = temp_rocks_path("thread-seen-start");
+        let store = LocalStore::open_at(path.clone()).unwrap();
+        assert_eq!(store.thread_seen_started_ms(1_000).unwrap(), 1_000);
+        assert_eq!(store.thread_seen_started_ms(9_000).unwrap(), 1_000);
+        drop(store);
+        let reopened = LocalStore::open_at(path.clone()).unwrap();
+        assert_eq!(reopened.thread_seen_started_ms(20_000).unwrap(), 1_000);
+        drop(reopened);
+        let _ = std::fs::remove_dir_all(path);
+    }
 
     #[test]
     fn cached_internal_topics_are_hidden_without_deleting_messages() {

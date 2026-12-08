@@ -62,6 +62,9 @@ fn load_settings() -> SettingsModel {
         if let Some(unread_only) = crate::app::demo::unread_only_override() {
             settings.sidebar_unread_only = unread_only;
         }
+        if let Some(on) = crate::app::demo::threads_in_thread_only_override() {
+            settings.thread_replies_in_thread_only = on;
+        }
     }
     settings
 }
@@ -203,7 +206,8 @@ pub fn open_main_window(cx: &mut App) -> MainWindow {
             let thread_input = cx.new(|cx| {
                 TextField::new_auto_grow(
                     cx.focus_handle(),
-                    "Reply in thread",
+                    // G3 (E7): Slack's prompt in the thread panel's reply box.
+                    "Reply…",
                     thread_text.clone(),
                     6,
                 )

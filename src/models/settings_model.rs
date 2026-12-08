@@ -46,6 +46,10 @@ pub struct SettingsModel {
     /// The conversation list shows only unread conversations (and the open
     /// one); off until turned on, the same for every account.
     pub sidebar_unread_only: bool,
+    /// Thread replies show only in their thread, with the reply count under the
+    /// message they answer. Off until turned on; changes only what this app
+    /// shows, never what is sent.
+    pub thread_replies_in_thread_only: bool,
     /// Whether people appear by profile name or by username, everywhere.
     pub name_style: NameStyle,
     pub emoji_skin_tone: Option<String>,
@@ -75,6 +79,7 @@ impl Default for SettingsModel {
             show_menu_bar_icon: false,
             sidebar_style: SidebarStyle::Compact,
             sidebar_unread_only: false,
+            thread_replies_in_thread_only: false,
             name_style: NameStyle::FullName,
             emoji_skin_tone: None,
             emoji_recents: Vec::new(),

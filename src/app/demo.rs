@@ -20,6 +20,7 @@ pub const ENV_DEMO_THEME: &str = "ZBASE_DEMO_THEME";
 pub const ENV_DEMO_SIDEBAR_STYLE: &str = "ZBASE_DEMO_SIDEBAR_STYLE";
 pub const ENV_DEMO_UNREAD_ONLY: &str = "ZBASE_DEMO_UNREAD_ONLY";
 pub const ENV_DEMO_SIDEBAR_WIDTH: &str = "ZBASE_DEMO_SIDEBAR_WIDTH";
+pub const ENV_DEMO_THREADS_IN_THREAD_ONLY: &str = "ZBASE_DEMO_THREADS_IN_THREAD_ONLY";
 
 /// A UI state the demo build can open into, for repeatable screenshots.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -68,6 +69,15 @@ pub enum DemoScene {
     FeaturedZoomReview,
     Thread,
     ThreadEmpty,
+    /// G3: the Threads view, its empty and failed states, a thread whose
+    /// replies are kept out of the conversation, the Slack-style panel, and a
+    /// thread opened with the T key.
+    ThreadsView,
+    ThreadsViewEmpty,
+    ThreadsViewFailed,
+    ThreadKeptOut,
+    ThreadPanelSlack,
+    ThreadKeyboard,
     Profile,
     Preferences,
     PreferencesCatchUp,
@@ -161,7 +171,7 @@ pub enum DemoScene {
 }
 
 impl DemoScene {
-    pub const ALL: [Self; 80] = [
+    pub const ALL: [Self; 86] = [
         Self::Chat,
         Self::ChatGrouped,
         Self::TeamDetails,
@@ -191,6 +201,12 @@ impl DemoScene {
         Self::FeaturedZoomReview,
         Self::Thread,
         Self::ThreadEmpty,
+        Self::ThreadsView,
+        Self::ThreadsViewEmpty,
+        Self::ThreadsViewFailed,
+        Self::ThreadKeptOut,
+        Self::ThreadPanelSlack,
+        Self::ThreadKeyboard,
         Self::Profile,
         Self::Preferences,
         Self::PreferencesCatchUp,
@@ -275,6 +291,12 @@ impl DemoScene {
             Self::FeaturedZoomReview => "featured-zoom-review",
             Self::Thread => "thread",
             Self::ThreadEmpty => "thread-empty",
+            Self::ThreadsView => "threads-view",
+            Self::ThreadsViewEmpty => "threads-view-empty",
+            Self::ThreadsViewFailed => "threads-view-failed",
+            Self::ThreadKeptOut => "thread-kept-out",
+            Self::ThreadPanelSlack => "thread-panel-slack",
+            Self::ThreadKeyboard => "thread-keyboard",
             Self::Profile => "profile",
             Self::Preferences => "preferences",
             Self::PreferencesCatchUp => "preferences-catch-up",
@@ -426,6 +448,23 @@ impl DemoScene {
     /// keep their unread.
     pub fn conversations_read(self) -> bool {
         self == Self::ChatGroupedUnreadOnlyTeams
+    }
+}
+
+/// `ZBASE_DEMO_THREADS_IN_THREAD_ONLY=1|0` turns "Keep thread replies out of
+/// the conversation" on or off for this demo run only.
+pub fn threads_in_thread_only_override() -> Option<bool> {
+    let Ok(raw) = std::env::var(ENV_DEMO_THREADS_IN_THREAD_ONLY) else {
+        // The kept-out scene is about the setting, so it runs with it on.
+        return (DemoScene::from_env() == DemoScene::ThreadKeptOut).then_some(true);
+    };
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "1" | "true" | "on" => Some(true),
+        "0" | "false" | "off" => Some(false),
+        other => {
+            tracing::warn!("unknown {ENV_DEMO_THREADS_IN_THREAD_ONLY}={other:?}; ignored");
+            None
+        }
     }
 }
 

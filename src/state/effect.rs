@@ -74,6 +74,9 @@ pub enum BackendCommand {
         conversation_id: ConversationId,
         root_id: MessageId,
     },
+    /// G3: read every thread the person is in from this computer's cache;
+    /// answered by `BackendEvent::ThreadsInboxLoaded`. Sends nothing to Keybase.
+    LoadThreadsInbox,
     LoadOlderMessages {
         key: TimelineKey,
         cursor: String,

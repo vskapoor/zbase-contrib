@@ -200,6 +200,9 @@ pub enum BackendEvent {
         message_id: MessageId,
         message: Option<MessageRecord>,
     },
+    /// G3: answer to `BackendCommand::LoadThreadsInbox`. `Err` means the read
+    /// failed, which the Threads view never shows as "no threads".
+    ThreadsInboxLoaded(Result<crate::domain::thread_view::ThreadsRead, String>),
     /// Keybase asked for a desktop banner for this message.
     DesktopNotification(crate::domain::desktop_notification::DesktopNotification),
     MessageAttachmentsUpdated {

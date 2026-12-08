@@ -53,6 +53,8 @@ impl SettingsStore {
     }
 }
 
+const THREAD_REPLIES_IN_THREAD_ONLY_KEY: &str = "thread_replies_in_thread_only";
+
 pub(crate) fn parse_settings(raw: &str) -> SettingsModel {
     let mut settings = SettingsModel::default();
 
@@ -60,6 +62,13 @@ pub(crate) fn parse_settings(raw: &str) -> SettingsModel {
         let Some((key, value)) = line.split_once('=') else {
             continue;
         };
+
+        // Turned on only by the exact line this app writes; anything else, a
+        // later "false" included, leaves it off.
+        if key == THREAD_REPLIES_IN_THREAD_ONLY_KEY {
+            settings.thread_replies_in_thread_only = value == "true";
+            continue;
+        }
 
         let key = key.trim();
         let value = value.trim();
@@ -264,6 +273,10 @@ pub(crate) fn serialize_settings(settings: &SettingsModel) -> String {
     content.push_str(&format!(
         "sidebar_unread_only={}\n",
         settings.sidebar_unread_only
+    ));
+    content.push_str(&format!(
+        "{THREAD_REPLIES_IN_THREAD_ONLY_KEY}={}\n",
+        settings.thread_replies_in_thread_only
     ));
     if let Some(share) = settings.sidebar_conversations_share {
         content.push_str(&format!("sidebar_conversations_share={share:.4}\n"));
@@ -622,3 +635,7 @@ mod text_size_tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "settings_store_thread_refusal_tests.rs"]
+mod thread_refusal_tests;

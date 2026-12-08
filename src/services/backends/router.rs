@@ -263,6 +263,11 @@ impl BackendRouter {
                     root_message: message.provider_message_ref,
                 })
             }
+            BackendCommand::LoadThreadsInbox => {
+                let (account_id, backend_id) = self.default_account_backend()?;
+                let backend = self.backend_for_binding(&backend_id)?;
+                backend.execute(RoutedBackendCommand::LoadThreadsInbox { account_id })
+            }
             BackendCommand::LoadOlderMessages { key, cursor } => {
                 let conversation_id = match key {
                     TimelineKey::Conversation(conversation_id)

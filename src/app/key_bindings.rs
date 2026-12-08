@@ -16,6 +16,10 @@ use crate::views::input::{
 use crate::views::pane_width::PANE_EDGE_KEY_CONTEXT;
 use gpui_kit::{App, KeyBinding};
 
+/// Where T opens a thread: the main window, with no text field anywhere in the
+/// focus path (every text field carries one of these contexts).
+pub(crate) const REPLY_IN_THREAD_CONTEXT: &str = "Workspace && !TextField && !MultilineTextField && !QuickSwitcherTextField && !FindInChatTextField";
+
 pub fn install(cx: &mut App) {
     cx.bind_keys([
         command_binding("cmd-q", commands::QuitApp, Some("Workspace"), cx),
@@ -132,6 +136,9 @@ pub fn install(cx: &mut App) {
         command_binding("cmd-j", commands::OpenSearch, Some("Workspace"), cx),
         command_binding("cmd-f", commands::ToggleFindInChat, Some("Workspace"), cx),
         KeyBinding::new("enter", commands::ConfirmPrimary, Some("Workspace")),
+        // G3 (E6): Slack's T opens the highlighted message's thread. Never while
+        // a text field has focus, so typing "t" anywhere still types it.
+        KeyBinding::new("t", commands::ReplyInThread, Some(REPLY_IN_THREAD_CONTEXT)),
         KeyBinding::new(
             "tab",
             commands::AcceptAutocomplete,
@@ -536,4 +543,47 @@ fn command_binding(
         cx,
     )
     .expect("valid built-in command binding")
+}
+
+#[cfg(test)]
+mod reply_in_thread_key_tests {
+    use super::REPLY_IN_THREAD_CONTEXT;
+    use gpui_kit::{KeyBindingContextPredicate, KeyContext};
+
+    fn matches(stack: &[&str]) -> bool {
+        let predicate =
+            KeyBindingContextPredicate::parse(REPLY_IN_THREAD_CONTEXT).expect("valid context");
+        let contexts: Vec<KeyContext> = stack
+            .iter()
+            .map(|name| KeyContext::try_from(*name).expect("valid key context"))
+            .collect();
+        // The question GPUI asks when a key is pressed: does the binding match
+        // at any depth of the focus path?
+        predicate.depth_of(&contexts).is_some()
+    }
+
+    #[test]
+    fn t_opens_a_thread_from_the_main_window_and_from_selected_message_text() {
+        assert!(matches(&["Workspace"]));
+        assert!(matches(&["Workspace", "SelectableText"]));
+    }
+
+    #[test]
+    fn t_is_never_taken_from_any_text_field() {
+        // E6: typing "t" in the composer, a thread reply, search, find, the
+        // quick switcher or any other field still types it.
+        for field in [
+            "TextField",
+            "MultilineTextField",
+            "QuickSwitcherTextField",
+            "FindInChatTextField",
+        ] {
+            assert!(!matches(&["Workspace", field]), "{field}");
+        }
+    }
+
+    #[test]
+    fn t_does_nothing_outside_the_main_window() {
+        assert!(!matches(&["SettingsWindow"]));
+    }
 }

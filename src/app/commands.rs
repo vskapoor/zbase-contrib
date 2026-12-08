@@ -27,6 +27,7 @@ actions!(
         OpenSearch,
         AcceptAutocomplete,
         ConfirmPrimary,
+        ReplyInThread,
         OpenQuickSwitcherRecent2,
         OpenQuickSwitcherRecent3,
         OpenQuickSwitcherRecent4,

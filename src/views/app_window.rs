@@ -10,6 +10,7 @@ use super::pane_width::{PaneStep, PaneWidthChoice};
 use super::pane_window::{PaneWindowSizing, left_shift_for_width};
 use crate::domain::desktop_notification::{Attention, DesktopNotification};
 use crate::models::conversation_model::AvatarParticipant;
+use crate::models::threads_inbox::ThreadsInboxState;
 use crate::services::giphy_service::GiphyService;
 use crate::services::github_pr_service::{GithubPrFetchResult, GithubPrService};
 use crate::services::notifications_service::{self, ClickedNotification};
@@ -370,6 +371,11 @@ pub struct AppWindow {
     jump_to_message_active: bool,
     last_thread_reply_count: usize,
     pending_thread_scroll_to_bottom: bool,
+    /// A jump landed on a reply kept out of the conversation: open its thread
+    /// (without toggling it closed) on the next render.
+    pending_open_thread: Option<MessageId>,
+    /// G3: a Threads list reload is already waiting to run.
+    threads_inbox_reload_scheduled: bool,
     sidebar_conversation_avatars: HashMap<String, SidebarAvatar>,
     /// Second lines of the Previews sidebar style, by conversation id.
     sidebar_previews: HashMap<String, crate::models::sidebar_preview::SidebarPreview>,
@@ -523,6 +529,7 @@ struct SidebarViewState {
     window_active: bool,
     can_go_back: bool,
     can_go_forward: bool,
+    threads_row: crate::views::sidebar::ThreadsRowState,
 }
 
 struct CachedSidebarView {
@@ -657,6 +664,7 @@ impl Render for CachedSidebarView {
             can_go_forward: self.state.can_go_forward,
             search_open: matches!(self.state.current_route, Route::Search { .. }),
             menu: self.menu,
+            threads: self.state.threads_row,
         };
         typography::with_sidebar_size(self.state.text_size, || {
             with_theme(self.state.theme, || {
@@ -776,6 +784,15 @@ impl SidebarHost for CachedSidebarView {
         window.defer(cx, move |window, cx| {
             let _ = owner.update(cx, |app_window, cx| {
                 app_window.navigate_to(Route::Preferences, window, cx);
+            });
+        });
+    }
+
+    fn sidebar_open_threads(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let owner = self.owner.clone();
+        window.defer(cx, move |window, cx| {
+            let _ = owner.update(cx, |app_window, cx| {
+                app_window.open_threads_view(window, cx);
             });
         });
     }
@@ -927,6 +944,10 @@ impl SidebarHost for AppWindow {
 
     fn sidebar_open_preferences(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.navigate_to(Route::Preferences, window, cx);
+    }
+
+    fn sidebar_open_threads(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_threads_view(window, cx);
     }
 
     fn sidebar_open_own_profile(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1096,6 +1117,8 @@ impl AppWindow {
             jump_to_message_active: false,
             last_thread_reply_count,
             pending_thread_scroll_to_bottom: false,
+            pending_open_thread: None,
+            threads_inbox_reload_scheduled: false,
             sidebar_conversation_avatars: HashMap::new(),
             sidebar_previews: HashMap::new(),
             sidebar_typing: HashMap::new(),
@@ -1710,6 +1733,15 @@ impl AppWindow {
                 needs_refresh |= self.refresh_linked_message_rows();
                 continue;
             }
+            if Self::is_threads_inbox_answer(&event) {
+                self.record_threads_inbox_answer(event);
+                self.sync_sidebar_view_state(cx);
+                needs_refresh = true;
+                continue;
+            }
+            if threads_inbox_affected_by(&event) {
+                self.schedule_threads_inbox_reload(cx);
+            }
             if defer_model_sync {
                 match &event {
                     crate::state::event::BackendEvent::BootstrapLoaded { payload, .. } => {
@@ -2269,6 +2301,60 @@ impl AppWindow {
         }
     }
 
+    /// G3: asks for the Threads list now. A request that cannot be routed is a
+    /// failed read, shown as "couldn't load", never as "no threads".
+    pub(crate) fn request_threads_inbox(&mut self) {
+        match self
+            .backend_router
+            .route_command(BackendCommand::LoadThreadsInbox)
+        {
+            Ok(events) => {
+                for event in events {
+                    self.record_threads_inbox_answer(event);
+                }
+            }
+            Err(error) => {
+                tracing::warn!(target: "zbase.threads", ?error, "could not ask for the threads list");
+                self.models.threads_inbox = ThreadsInboxState::Failed;
+            }
+        }
+    }
+
+    /// The Threads list's own answer, or a failure to ask for it.
+    fn is_threads_inbox_answer(event: &BackendEvent) -> bool {
+        matches!(event, BackendEvent::ThreadsInboxLoaded(_)) || is_threads_inbox_failure(event)
+    }
+
+    /// Records the Threads list's answer: a list, or a failed read when the
+    /// request could not be made. Ignores any other event.
+    fn record_threads_inbox_answer(&mut self, event: BackendEvent) {
+        if let Some(state) = threads_inbox_state_from(event) {
+            self.models.threads_inbox = state;
+        }
+    }
+
+    /// G3: reloads the Threads list a moment after replies arrive, once for a
+    /// burst of them.
+    fn schedule_threads_inbox_reload(&mut self, cx: &mut Context<Self>) {
+        if self.threads_inbox_reload_scheduled {
+            return;
+        }
+        self.threads_inbox_reload_scheduled = true;
+        cx.spawn(move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+            let background = cx.background_executor().clone();
+            let mut async_app = cx.clone();
+            async move {
+                background.timer(THREADS_INBOX_RELOAD_DELAY).await;
+                let _ = this.update(&mut async_app, |this, cx| {
+                    this.threads_inbox_reload_scheduled = false;
+                    this.request_threads_inbox();
+                    this.refresh(cx);
+                });
+            }
+        })
+        .detach();
+    }
+
     /// Records a `LinkedMessageLoaded` answer; returns whether `event` was one.
     fn store_linked_message(&mut self, event: BackendEvent) -> bool {
         let BackendEvent::LinkedMessageLoaded {
@@ -2675,9 +2761,9 @@ impl AppWindow {
         if let Some(thread_text) = thread_text {
             self.models.update_thread_reply_draft(thread_text.clone());
             self.last_text_input_activity = Some(Instant::now());
-            if let Some(root_id) = self.models.thread_pane.root_message_id.clone() {
+            if let Some(key) = self.open_thread_draft_key() {
                 self.dispatch_ui_action(UiAction::UpdateDraft {
-                    key: DraftKey::Thread(root_id),
+                    key,
                     text: thread_text,
                 });
             }
@@ -3720,7 +3806,85 @@ impl AppWindow {
                     this.submit_search_input(window, cx);
                 });
             }
+            DemoScene::ThreadsView | DemoScene::ThreadsViewEmpty | DemoScene::ThreadsViewFailed => {
+                self.open_threads_view(window, cx);
+            }
+            DemoScene::ThreadKeptOut | DemoScene::ThreadPanelSlack => {
+                self.open_thread(MessageId::new(demo::DEMO_THREAD_ROOT_ID), window, cx);
+            }
+            DemoScene::ThreadKeyboard => {
+                // As a person would: highlight the message, then press T.
+                self.models.timeline.highlighted_message_id =
+                    Some(MessageId::new(demo::DEMO_THREAD_ROOT_ID));
+                self.reply_in_thread_action(&commands::ReplyInThread, window, cx);
+            }
         }
+        if matches!(
+            scene,
+            DemoScene::Thread
+                | DemoScene::ThreadEmpty
+                | DemoScene::ThreadsView
+                | DemoScene::ThreadsViewEmpty
+                | DemoScene::ThreadsViewFailed
+                | DemoScene::ThreadKeptOut
+                | DemoScene::ThreadPanelSlack
+                | DemoScene::ThreadKeyboard
+        ) {
+            // Once loads have settled, say what the scene shows, for the sweep.
+            cx.spawn(|this: WeakEntity<Self>, cx: &mut AsyncApp| {
+                let mut cx = cx.clone();
+                async move {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(2500))
+                        .await;
+                    let _ = this.update(&mut cx, |this, _| {
+                        tracing::debug!(
+                            "demo.threads.scene_state={}",
+                            this.demo_threads_scene_state()
+                        );
+                    });
+                }
+            })
+            .detach();
+        }
+    }
+
+    /// One line for the thread scene sweep: the route, the right panel and the
+    /// thread open in it, the Threads list's state, and how many replies the
+    /// conversation keeps out.
+    #[cfg(any(test, feature = "demo-fixtures"))]
+    fn demo_threads_scene_state(&self) -> String {
+        use crate::models::threads_inbox::ThreadsScreen;
+        let route = self.models.navigation.current.label();
+        let panel = match self.models.navigation.right_pane {
+            RightPaneMode::Thread => format!(
+                "thread:{}",
+                self.models
+                    .thread_pane
+                    .root_message_id
+                    .as_ref()
+                    .map_or("none", |id| id.0.as_str())
+            ),
+            ref other => format!("{other:?}").to_ascii_lowercase(),
+        };
+        let threads = match self.models.threads_inbox.screen() {
+            ThreadsScreen::Loading => "loading".to_string(),
+            ThreadsScreen::CouldNotLoad => "could-not-load".to_string(),
+            ThreadsScreen::NoThreadsYet => "none-yet".to_string(),
+            ThreadsScreen::List { failed_line } => format!(
+                "list:{}{}",
+                self.models.threads_inbox.threads().len(),
+                if failed_line.is_some() {
+                    "+failed-line"
+                } else {
+                    ""
+                }
+            ),
+        };
+        format!(
+            "route={route};panel={panel};threads={threads};kept_out={}",
+            self.models.timeline.kept_out_replies.len()
+        )
     }
 
     #[cfg(any(test, feature = "demo-fixtures"))]
@@ -3859,6 +4023,20 @@ impl AppWindow {
             window_active: self.window_is_focused,
             can_go_back: !self.models.navigation.back_stack.is_empty(),
             can_go_forward: !self.models.navigation.forward_stack.is_empty(),
+            threads_row: self.threads_row_state(),
+        }
+    }
+
+    /// G3: the Threads row's count, or its warning mark after a failed read.
+    fn threads_row_state(&self) -> crate::views::sidebar::ThreadsRowState {
+        crate::views::sidebar::ThreadsRowState {
+            with_new_replies: self.models.threads_inbox.threads_with_new_replies(),
+            // Whatever the view shows as "Couldn't load threads" (a failed read,
+            // or every thread failing), the row marks too (F2).
+            failed: matches!(
+                self.models.threads_inbox.screen(),
+                crate::models::threads_inbox::ThreadsScreen::CouldNotLoad
+            ),
         }
     }
 
@@ -4211,6 +4389,12 @@ impl AppWindow {
 
             pending_effects.clear();
             for event in events {
+                // G3 (F2): the Threads list's answer, or its failure to be
+                // asked, belongs to the list here; the store ignores both.
+                if Self::is_threads_inbox_answer(&event) {
+                    self.record_threads_inbox_answer(event);
+                    continue;
+                }
                 if is_quick_switcher_search || is_find_in_chat_search {
                     let maybe_handled = if let crate::state::event::BackendEvent::SearchResults {
                         query_id,
@@ -5099,6 +5283,7 @@ impl AppWindow {
             &snapshot.backend.user_presences,
             current_user_id.as_ref(),
             current_user_avatar.as_deref(),
+            self.models.keep_thread_replies_out(),
         );
         let timeline_rows_changed =
             conversation_changed || self.sync_cache.timeline_rows_sig != Some(timeline_rows_sig);
@@ -5109,9 +5294,18 @@ impl AppWindow {
             let mut previous_message: Option<(UserId, Option<i64>, bool)> = None;
             let mut day_dividers =
                 crate::models::timeline_model::DayDividers::new(chrono::Local::now().date_naive());
+            // With "Keep thread replies out of the conversation" on, these replies
+            // show only in their thread; their rows still feed the reply line.
+            let kept_out = crate::domain::thread_view::replies_kept_out(
+                &timeline_messages,
+                self.models.keep_thread_replies_out(),
+            );
+            let mut kept_out_rows: Vec<crate::models::timeline_model::TimelineRow> = Vec::new();
 
             for message in &timeline_messages {
-                let renders = !is_non_text_placeholder_message(message)
+                let is_kept_out = kept_out.contains(&message.id);
+                let renders = !is_kept_out
+                    && !is_non_text_placeholder_message(message)
                     && !matches!(message.event, Some(ChatEvent::MessageDeleted { .. }));
                 // Open each local calendar day with a divider; the row timestamps
                 // then only need the time of day.
@@ -5244,7 +5438,7 @@ impl AppWindow {
                     },
                 );
 
-                rows.push(crate::models::timeline_model::TimelineRow::Message(
+                let row = crate::models::timeline_model::TimelineRow::Message(
                     crate::models::timeline_model::MessageRow {
                         author: crate::domain::user::UserSummary {
                             id: message.author_id.clone(),
@@ -5257,7 +5451,12 @@ impl AppWindow {
                         message: message.clone(),
                         show_header,
                     },
-                ));
+                );
+                if is_kept_out {
+                    kept_out_rows.push(row);
+                    continue;
+                }
+                rows.push(row);
                 previous_message = Some((
                     message.author_id.clone(),
                     message.timestamp_ms,
@@ -5274,9 +5473,22 @@ impl AppWindow {
                 );
             }
 
+            crate::models::timeline_model::settle_kept_out_replies(&mut rows, &kept_out_rows);
             self.models.timeline.rows = rows;
+            // Summaries count kept-out replies too; with the setting off there are
+            // none, so this is the same input as before.
             self.models.timeline.thread_summaries =
-                crate::models::timeline_model::thread_summaries(&self.models.timeline.rows);
+                crate::models::timeline_model::thread_summaries_of(
+                    self.models.timeline.rows.iter().chain(kept_out_rows.iter()),
+                );
+            self.models.timeline.kept_out_messages = kept_out_rows
+                .into_iter()
+                .filter_map(|row| match row {
+                    crate::models::timeline_model::TimelineRow::Message(row) => Some(row.message),
+                    _ => None,
+                })
+                .collect();
+            self.models.timeline.kept_out_replies = kept_out;
             self.sync_timeline_list_state_len(self.models.timeline.rows.len());
             if let Some(anchor_message_id) = timeline_anchor_message_id.as_ref()
                 && self.models.timeline.pending_scroll_target.is_none()
@@ -5390,9 +5602,28 @@ impl AppWindow {
     }
 
     fn apply_pending_timeline_scroll_target(&mut self) {
-        let Some(target_message_id) = self.models.timeline.pending_scroll_target.clone() else {
+        let Some(mut target_message_id) = self.models.timeline.pending_scroll_target.clone() else {
             return;
         };
+        // A reply kept out of the conversation lives in its thread: land on its
+        // parent and open the thread there, so the jump always arrives somewhere.
+        if self
+            .models
+            .timeline
+            .kept_out_replies
+            .contains(&target_message_id)
+            && let Some(root_id) = self
+                .models
+                .timeline
+                .kept_out_messages
+                .iter()
+                .find(|message| message.id == target_message_id)
+                .and_then(crate::domain::thread_view::reply_root)
+                .cloned()
+        {
+            self.pending_open_thread = Some(root_id.clone());
+            target_message_id = root_id;
+        }
         let Some(row_index) =
             timeline_row_index_for_message(&self.models.timeline.rows, &target_message_id)
         else {
@@ -5740,6 +5971,13 @@ impl AppWindow {
             && conversation_id_from_navigated_route(&route).is_some()
             && conversation_id_from_navigated_route(&self.models.navigation.current)
                 != conversation_id_from_navigated_route(&route)
+            && self.models.navigation.right_pane != RightPaneMode::Hidden
+        {
+            self.close_right_pane_state(cx);
+        }
+        // G3 (E5): the thread panel always belongs to the conversation on
+        // screen, so the Threads view closes it.
+        if matches!(route, Route::Threads { .. })
             && self.models.navigation.right_pane != RightPaneMode::Hidden
         {
             self.close_right_pane_state(cx);
@@ -6520,6 +6758,53 @@ impl AppWindow {
         self.refresh(cx);
     }
 
+    /// G3 (E1): the Threads view, from its row or the back button.
+    pub(crate) fn open_threads_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let route = Route::Threads {
+            workspace_id: self.models.app.active_workspace_id.clone(),
+        };
+        self.navigate_to(route, window, cx);
+    }
+
+    /// G3 (F2): "Try again" after a failed read shows Loading, then reads again.
+    pub(crate) fn retry_threads_inbox(&mut self, cx: &mut Context<Self>) {
+        self.models.threads_inbox = ThreadsInboxState::Loading;
+        self.dispatch_ui_action(UiAction::ReloadThreadsInbox);
+        self.refresh(cx);
+    }
+
+    /// G3 (E5): a card's Open, "Show N more replies" or "Reply…" goes to the
+    /// thread's conversation at its first message, with the thread open and its
+    /// reply box focused. Going there is the person's own navigation, exactly as
+    /// clicking the conversation in the list.
+    pub(crate) fn open_thread_from_threads(
+        &mut self,
+        conversation_id: ConversationId,
+        root_id: MessageId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_message(&conversation_id, root_id.clone(), window, cx);
+        self.pending_open_thread = Some(root_id);
+        self.refresh(cx);
+    }
+
+    /// Opens a thread and keeps it open: unlike `open_thread`, never closes the
+    /// panel when that thread is already showing.
+    pub(crate) fn open_thread_showing(
+        &mut self,
+        root_id: MessageId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.models.navigation.right_pane == RightPaneMode::Thread
+            && self.models.thread_pane.root_message_id.as_ref() == Some(&root_id)
+        {
+            return;
+        }
+        self.open_thread(root_id, window, cx);
+    }
+
     fn ensure_message_binding_for_active_conversation(&mut self, message_id: &MessageId) {
         if self
             .app_store
@@ -7048,10 +7333,9 @@ impl AppWindow {
         }
         let thread_text = self.thread_input.read(cx).text();
         self.models.update_thread_reply_draft(thread_text.clone());
-        let Some(root_id) = self.models.thread_pane.root_message_id.clone() else {
+        let Some(draft_key) = self.open_thread_draft_key() else {
             return;
         };
-        let draft_key = DraftKey::Thread(root_id);
         let store_draft_matches = self
             .app_store
             .snapshot()
@@ -7581,6 +7865,18 @@ impl AppWindow {
         }
         if self.models.set_show_right_pane(show) {
             self.persist_settings();
+            // Kept-out thread replies return to the conversation when the side
+            // panel goes away, and leave again when it comes back.
+            self.sync_models_from_store();
+            self.refresh(cx);
+        }
+    }
+
+    pub(crate) fn set_thread_replies_in_thread_only(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.models.set_thread_replies_in_thread_only(on) {
+            self.persist_settings();
+            // The conversation's rows depend on it; rebuild them now.
+            self.sync_models_from_store();
             self.refresh(cx);
         }
     }
@@ -8284,13 +8580,18 @@ impl AppWindow {
             UploadTarget::Composer => Some(DraftKey::Conversation(
                 self.models.composer.conversation_id.clone(),
             )),
-            UploadTarget::Thread => self
-                .models
-                .thread_pane
-                .root_message_id
-                .clone()
-                .map(DraftKey::Thread),
+            UploadTarget::Thread => self.open_thread_draft_key(),
         }
+    }
+
+    /// G3 (F5): the draft key of the thread open in the panel, which always
+    /// belongs to the conversation on screen.
+    fn open_thread_draft_key(&self) -> Option<DraftKey> {
+        let (conversation_id, root_id) = self.models.open_thread_draft_key()?;
+        Some(DraftKey::Thread {
+            conversation_id,
+            root_id,
+        })
     }
 
     pub(crate) fn file_upload_send_current(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -10418,6 +10719,38 @@ impl AppWindow {
         }
     }
 
+    /// G3 (E6): T opens the highlighted message's thread, as Enter does, but only
+    /// with nothing else on top (a dialog, a picker, the quick switcher), so the
+    /// key never acts behind something the person is looking at.
+    fn reply_in_thread_action(
+        &mut self,
+        _: &commands::ReplyInThread,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let overlay = &self.models.overlay;
+        let covered = self.bot_ui.form.is_some()
+            || overlay.file_upload_lightbox.is_some()
+            || overlay.quick_switcher_open
+            || overlay.new_chat_open
+            || overlay.command_palette_open
+            || overlay.emoji_picker_open
+            || overlay.fullscreen_image.is_some()
+            || overlay.active_modal.is_some();
+        let in_conversation = matches!(
+            self.models.navigation.current,
+            Route::Channel { .. } | Route::DirectMessage { .. }
+        );
+        match self.models.timeline.highlighted_message_id.clone() {
+            // Slack's T only opens: on the open thread's own message it leaves
+            // the panel as it is (Enter keeps Zbase's toggle).
+            Some(message_id) if in_conversation && !covered => {
+                self.open_thread_showing(message_id, window, cx);
+            }
+            _ => cx.propagate(),
+        }
+    }
+
     fn confirm_primary_action(
         &mut self,
         _: &commands::ConfirmPrimary,
@@ -10863,9 +11196,84 @@ pub(super) fn window_exit_observer(
     .into_any_element()
 }
 
+/// How long the Threads list waits after a reply arrives before it reloads, so
+/// a burst of replies (or a history sync) costs one read every few seconds.
+const THREADS_INBOX_RELOAD_DELAY: Duration = Duration::from_secs(5);
+
+/// G3 (F2): the request for the Threads list could not be made.
+fn is_threads_inbox_failure(event: &BackendEvent) -> bool {
+    matches!(
+        event,
+        BackendEvent::CommandFailed { command, .. }
+            if matches!(command.as_ref(), BackendCommand::LoadThreadsInbox)
+    )
+}
+
+/// G3 (F2): what the Threads list becomes after `event`: the list read, or a
+/// failed read when the request could not be made; `None` for any other event.
+fn threads_inbox_state_from(event: BackendEvent) -> Option<ThreadsInboxState> {
+    if is_threads_inbox_failure(&event) {
+        tracing::warn!(target: "zbase.threads", "could not ask for the threads list");
+        return Some(ThreadsInboxState::Failed);
+    }
+    match event {
+        BackendEvent::ThreadsInboxLoaded(result) => Some(ThreadsInboxState::from_read(result)),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod threads_inbox_answer_tests {
+    use super::*;
+    use crate::models::threads_inbox::ThreadsScreen;
+
+    #[test]
+    fn a_request_that_could_not_be_made_is_a_failed_read_never_no_threads() {
+        let event = BackendEvent::CommandFailed {
+            command: Box::new(BackendCommand::LoadThreadsInbox),
+            error: "no account backend".to_string(),
+        };
+        let state = threads_inbox_state_from(event).expect("the list's own failure");
+        assert_eq!(state.screen(), ThreadsScreen::CouldNotLoad);
+    }
+
+    #[test]
+    fn an_answer_is_recorded_as_read() {
+        let loaded = BackendEvent::ThreadsInboxLoaded(Ok(Default::default()));
+        let state = threads_inbox_state_from(loaded).expect("the list's answer");
+        assert_eq!(state.screen(), ThreadsScreen::NoThreadsYet);
+        let failed_read = BackendEvent::ThreadsInboxLoaded(Err("cache".to_string()));
+        assert_eq!(
+            threads_inbox_state_from(failed_read).map(|state| state.screen()),
+            Some(ThreadsScreen::CouldNotLoad)
+        );
+        assert!(
+            threads_inbox_state_from(BackendEvent::ThreadsInboxLoaded(Ok(Default::default())))
+                .is_some()
+        );
+    }
+}
+
+/// G3: events after which the Threads list may have changed: the app's first
+/// load, history arriving, a reply arriving, or a thread being read (which
+/// moves its seen mark).
+fn threads_inbox_affected_by(event: &BackendEvent) -> bool {
+    match event {
+        BackendEvent::BootstrapLoaded { .. }
+        | BackendEvent::HistorySynced { .. }
+        | BackendEvent::WorkspaceSynced { .. } => true,
+        BackendEvent::MessageUpserted(message) => message.reply_to.is_some(),
+        BackendEvent::MessagesPrepended { key, .. } => matches!(key, TimelineKey::Thread { .. }),
+        _ => false,
+    }
+}
+
 impl Render for AppWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let render_t0 = Instant::now();
+        if let Some(root_id) = self.pending_open_thread.take() {
+            self.open_thread_showing(root_id, window, cx);
+        }
         if self.models.navigation.right_pane != RightPaneMode::Details {
             for select in &self.notification_selects {
                 select.update(cx, |select, cx| select.close(cx));
@@ -11011,6 +11419,7 @@ impl Render for AppWindow {
                         &self.profile_scroll,
                         &self.profile_social_scroll,
                         self.thread_unseen_count,
+                        self.models.keep_thread_replies_out(),
                         &capabilities,
                         &self.notification_selects,
                         shell_layout.pane_width,
@@ -11082,6 +11491,7 @@ impl Render for AppWindow {
                     .capture_action(cx.listener(Self::capture_composer_down))
                     .on_action(cx.listener(Self::accept_autocomplete_action))
                     .on_action(cx.listener(Self::confirm_primary_action))
+                    .on_action(cx.listener(Self::reply_in_thread_action))
                     .on_action(cx.listener(Self::select_previous_action))
                     .on_action(cx.listener(Self::select_next_action))
                     .on_action(cx.listener(Self::select_sidebar_previous_action))
@@ -11170,6 +11580,7 @@ impl Render for AppWindow {
                                             Route::Search { .. }
                                         ),
                                         menu: None,
+                                        threads: self.threads_row_state(),
                                     },
                                     cx,
                                 )
@@ -11787,6 +12198,10 @@ fn mix_sig_route(sig: &mut u64, route: &Route) {
         }
         Route::Activity { workspace_id } => {
             mix_sig(sig, 5);
+            mix_sig_str(sig, &workspace_id.0);
+        }
+        Route::Threads { workspace_id } => {
+            mix_sig(sig, 8);
             mix_sig_str(sig, &workspace_id.0);
         }
         Route::Preferences => {
@@ -12518,8 +12933,10 @@ fn timeline_rows_input_signature(
     user_presences: &HashMap<UserId, crate::domain::presence::Presence>,
     current_user_id: Option<&UserId>,
     current_user_avatar: Option<&str>,
+    keep_thread_replies_out: bool,
 ) -> u64 {
     let mut sig = SIG_SEED;
+    mix_sig_bool(&mut sig, keep_thread_replies_out);
     if let Some(conversation_id) = conversation_id {
         mix_sig(&mut sig, 1);
         mix_sig_str(&mut sig, &conversation_id.0);

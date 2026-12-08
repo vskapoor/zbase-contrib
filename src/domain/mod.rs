@@ -17,4 +17,5 @@ pub mod presence;
 pub mod profile;
 pub mod route;
 pub mod search;
+pub mod thread_view;
 pub mod user;

@@ -59,6 +59,7 @@ impl ConversationView {
         show_jump_to_bottom: bool,
         settings: &SettingsModel,
         connectivity: &Connectivity,
+        back_to_threads: bool,
         cx: &mut Context<AppWindow>,
     ) -> AnyElement {
         let reduced_motion = settings.reduced_motion;
@@ -132,6 +133,7 @@ impl ConversationView {
                 right_pane,
                 find_in_chat.open,
                 crate::catch_up::settings::catch_up_commands_available(&settings.catch_up),
+                back_to_threads,
                 cx,
             ))
             .when_some(connection_banner(connectivity, cx), |container, banner| {
@@ -499,6 +501,7 @@ impl ConversationHeader {
         right_pane: &RightPaneMode,
         find_open: bool,
         catch_up_available: bool,
+        back_to_threads: bool,
         cx: &mut Context<AppWindow>,
     ) -> AnyElement {
         let kind = &conversation.summary.kind;
@@ -600,6 +603,21 @@ impl ConversationHeader {
                     .items_center()
                     .gap_3()
                     .min_w(px(0.))
+                    // G3 (E5): back to the Threads view the person came from.
+                    .when(back_to_threads, |row| {
+                        row.child(
+                            crate::views::secondary_button(
+                                "conversation-back-to-threads",
+                                "‹ Threads",
+                            )
+                            .tooltip(TextTooltip::single_line("Back to Threads".to_string()))
+                            .on_click(cx.listener(
+                                |this, _, window, cx| {
+                                    this.open_threads_view(window, cx);
+                                },
+                            )),
+                        )
+                    })
                     .child(Self::conversation_badge(conversation, cx))
                     .child(title_content),
             )

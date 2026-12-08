@@ -34,7 +34,10 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 ALL_SCENES=(dm-details bots-dm featured-zoom featured-zoom-review bot-add bot-add-review bot-remove bots bot-details bot-access bot-unrestricted bot-commands team-details files-media files-documents files-empty chat chat-grouped chat-previews chat-previews-grouped chat-grouped-collapsed chat-previews-live chat-unread-only chat-grouped-unread-only chat-unread-only-empty chat-grouped-unread-only-empty chat-grouped-unread-only-teams identity-menu
-  order-menu chat-states details details-dropdown thread thread-empty profile preferences preferences-catch-up preferences-catch-up-not-installed preferences-catch-up-not-signed-in preferences-catch-up-questions quick-switcher
+  order-menu chat-states details details-dropdown thread thread-empty threads-view threads-view-empty
+  threads-view-failed thread-kept-out thread-panel-slack thread-keyboard profile preferences
+  preferences-catch-up preferences-catch-up-not-installed preferences-catch-up-not-signed-in
+  preferences-catch-up-questions quick-switcher
   quick-switcher-search search search-empty dm members members-filter-empty new-chat offline
   inactive composer-format composer-autocomplete reaction-tooltip reaction-tooltip-long
   catch-up catch-up-confirm catch-up-gathering catch-up-loading catch-up-failed catch-up-not-signed-in

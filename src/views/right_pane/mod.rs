@@ -111,6 +111,7 @@ impl RightPaneHost {
         profile_scroll: &ScrollHandle,
         profile_social_scroll: &ScrollHandle,
         unseen_reply_count: usize,
+        replies_kept_out: bool,
         capabilities: &BackendCapabilities,
         notification_selects: &[Entity<crate::views::select::StyledSelect>; 2],
         pane_width: f32,
@@ -136,6 +137,7 @@ impl RightPaneHost {
                 reply_state,
                 thread_scroll,
                 unseen_reply_count,
+                replies_kept_out,
                 cx,
             ),
             RightPaneMode::TeamDetails => {
@@ -245,6 +247,7 @@ impl ThreadPane {
         reply_state: crate::views::composer::ComposerFieldState,
         thread_scroll: &ScrollHandle,
         unseen_reply_count: usize,
+        replies_kept_out: bool,
         cx: &mut Context<AppWindow>,
     ) -> AnyElement {
         let thread_rows = build_thread_message_rows(thread, timeline);
@@ -318,7 +321,7 @@ impl ThreadPane {
                                     if reply_count > 0 {
                                         crate::views::timeline::thread_replies_divider(reply_count)
                                     } else {
-                                        thread_no_replies_note()
+                                        thread_no_replies_note(replies_kept_out)
                                     }
                                 });
                                 div().flex_shrink_0().child(rendered).children(divider)
@@ -1124,7 +1127,14 @@ fn media_frame_size(
 }
 
 /// Under a thread root that has no replies yet: a rule and a quiet prompt.
-fn thread_no_replies_note() -> AnyElement {
+/// Said under a parent with no replies yet. With "Keep thread replies out of
+/// the conversation" on, replies stay here, so the note must not say otherwise.
+pub(crate) const NO_REPLIES_NOTE: &str =
+    "Reply below. Replies also appear in the conversation, quoting this message.";
+pub(crate) const NO_REPLIES_NOTE_KEPT_OUT: &str =
+    "Reply below. Replies stay in this thread; the conversation shows a reply count.";
+
+fn thread_no_replies_note(replies_kept_out: bool) -> AnyElement {
     div()
         .px_4()
         .pt_3()
@@ -1152,9 +1162,11 @@ fn thread_no_replies_note() -> AnyElement {
             div()
                 .text_size(typography::label())
                 .text_color(rgb(text_secondary()))
-                .child(
-                    "Reply below. Replies also appear in the conversation, quoting this message.",
-                ),
+                .child(if replies_kept_out {
+                    NO_REPLIES_NOTE_KEPT_OUT
+                } else {
+                    NO_REPLIES_NOTE
+                }),
         )
         .into_any_element()
 }
@@ -2517,6 +2529,14 @@ pub(crate) fn build_thread_message_rows(
     if let Some(root_message) = root_message_fallback.as_ref() {
         messages.push(root_message);
     }
+    // Replies kept out of the conversation always show here, even when this
+    // thread's own read failed or came back short: a reply is never in neither.
+    if let Some(root_id) = thread.root_message_id.as_ref() {
+        messages.extend(timeline.kept_out_messages.iter().filter(|message| {
+            message.conversation_id == timeline.conversation_id
+                && crate::domain::thread_view::reply_root(message) == Some(root_id)
+        }));
+    }
 
     messages.sort_by_key(|message| message.id.0.parse::<u64>().unwrap_or(0));
     let mut seen_ids = HashSet::new();
@@ -2596,4 +2616,92 @@ fn find_message_record(timeline: &TimelineModel, message_id: &MessageId) -> Opti
         };
         (&message_row.message.id == message_id).then_some(message_row.message.clone())
     })
+}
+
+#[cfg(test)]
+mod thread_panel_union_tests {
+    use super::*;
+    use crate::domain::{
+        ids::ConversationId,
+        message::MessageSendState,
+        presence::{Availability, Presence},
+    };
+
+    fn message(id: &str, conversation: &str, root: Option<&str>) -> MessageRecord {
+        MessageRecord {
+            bot_username: None,
+            id: MessageId::new(id),
+            conversation_id: ConversationId::new(conversation),
+            author_id: UserId::new("lena"),
+            reply_to: root.map(MessageId::new),
+            thread_root_id: root.map(MessageId::new),
+            timestamp_ms: Some(100),
+            event: None,
+            link_previews: Vec::new(),
+            permalink: String::new(),
+            fragments: vec![MessageFragment::Text(format!("message {id}"))],
+            source_text: None,
+            attachments: Vec::new(),
+            reactions: Vec::new(),
+            thread_reply_count: 0,
+            send_state: MessageSendState::Sent,
+            edited: None,
+        }
+    }
+
+    fn row(message: MessageRecord) -> TimelineRow {
+        TimelineRow::Message(MessageRow {
+            author: UserSummary {
+                id: message.author_id.clone(),
+                display_name: "Lena".to_string(),
+                title: String::new(),
+                avatar_asset: None,
+                presence: Presence {
+                    availability: Availability::Unknown,
+                    status_text: None,
+                },
+                affinity: Affinity::None,
+            },
+            message,
+            show_header: true,
+        })
+    }
+
+    /// S26 (F1): a reply kept out of the conversation shows in its thread even
+    /// when the thread's own read failed and returned nothing.
+    #[test]
+    fn kept_out_replies_show_in_the_panel_when_the_threads_own_read_is_empty() {
+        let timeline = TimelineModel {
+            conversation_id: ConversationId::new("c"),
+            rows: vec![row(message("1", "c", None))],
+            kept_out_messages: vec![message("2", "c", Some("1")), message("3", "c", Some("9"))],
+            ..TimelineModel::default()
+        };
+        let thread = ThreadPaneModel {
+            root_message_id: Some(MessageId::new("1")),
+            ..ThreadPaneModel::default()
+        };
+        let ids: Vec<String> = build_thread_message_rows(&thread, &timeline)
+            .into_iter()
+            .map(|row| row.message.id.0)
+            .collect();
+        assert_eq!(ids, ["1", "2"], "the parent, then its kept-out reply only");
+    }
+
+    /// A kept-out reply from another conversation with the same parent id never
+    /// shows in this thread: message ids repeat across conversations.
+    #[test]
+    fn kept_out_replies_from_another_conversation_stay_out() {
+        let timeline = TimelineModel {
+            conversation_id: ConversationId::new("c"),
+            rows: vec![row(message("1", "c", None))],
+            kept_out_messages: vec![message("2", "other", Some("1"))],
+            ..TimelineModel::default()
+        };
+        let thread = ThreadPaneModel {
+            root_message_id: Some(MessageId::new("1")),
+            ..ThreadPaneModel::default()
+        };
+        assert_eq!(build_thread_message_rows(&thread, &timeline).len(), 1);
+    }
 }

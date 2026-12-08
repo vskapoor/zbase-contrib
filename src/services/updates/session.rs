@@ -33,6 +33,10 @@ pub struct SavedDraft {
     pub id: String,
     pub thread: bool,
     pub text: String,
+    /// For a thread draft, the conversation the thread is in (G3, F5).
+    /// Missing in sessions saved before G3.
+    #[serde(default)]
+    pub conversation: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -120,16 +124,32 @@ mod tests {
         assert!(reminder.due("1.0.16", 101));
     }
     #[test]
+    fn a_draft_saved_before_g3_loads_with_no_conversation() {
+        let old = r#"{"id":"10","thread":true,"text":"hi"}"#;
+        let draft: SavedDraft = serde_json::from_str(old).unwrap();
+        assert_eq!(draft.conversation, None);
+    }
+
+    #[test]
     fn update_session_round_trips_drafts_and_rejects_partial_json() {
         let path =
             std::env::temp_dir().join(format!("zbase-update-session-{}.json", std::process::id()));
         let session = UpdateSession {
             account: "alice".into(),
-            drafts: vec![SavedDraft {
-                id: "conv".into(),
-                thread: false,
-                text: "unsent\n🙂".into(),
-            }],
+            drafts: vec![
+                SavedDraft {
+                    id: "conv".into(),
+                    thread: false,
+                    text: "unsent\n🙂".into(),
+                    conversation: None,
+                },
+                SavedDraft {
+                    id: "10".into(),
+                    thread: true,
+                    text: "thread reply".into(),
+                    conversation: Some("kb_conv:abcd".into()),
+                },
+            ],
             ..Default::default()
         };
         save(&session, &path).unwrap();

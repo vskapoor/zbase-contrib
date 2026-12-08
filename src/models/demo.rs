@@ -1189,6 +1189,64 @@ pub(crate) fn demo_thread_messages(
         .collect()
 }
 
+/// G3: what the demo's Threads read answers for the running scene: nothing
+/// for the empty scene, a failed read for the failed scene, otherwise the
+/// demo's threads.
+pub(crate) fn demo_threads_answer() -> Result<crate::domain::thread_view::ThreadsRead, String> {
+    use crate::app::demo::DemoScene;
+    match DemoScene::from_env() {
+        DemoScene::ThreadsViewEmpty => Ok(crate::domain::thread_view::ThreadsRead::default()),
+        DemoScene::ThreadsViewFailed => Err("demo: this scene's threads read fails".to_string()),
+        _ => Ok(demo_threads_read()),
+    }
+}
+
+/// G3: the demo's Threads list, built by the same rule as the real read.
+/// Robin has seen every reply except Lena's in the main demo thread.
+pub(crate) fn demo_threads_read() -> crate::domain::thread_view::ThreadsRead {
+    let me = UserId::new(DEMO_ME);
+    let mut read = crate::domain::thread_view::ThreadsRead::default();
+    for conversation in [DEMO_GENERAL_ID, DEMO_DESIGN_ID, DEMO_DM_ID] {
+        let conversation_id = ConversationId::new(conversation);
+        let mut roots: Vec<MessageId> = Vec::new();
+        for message in demo_conversation_messages(&conversation_id) {
+            if message.reply_to.is_some()
+                && let Some(root) = message.thread_root_id.clone()
+                && !roots.contains(&root)
+            {
+                roots.push(root);
+            }
+        }
+        for root_id in roots {
+            let messages = demo_thread_messages(&conversation_id, &root_id);
+            let mut reply_ids: Vec<MessageId> = messages
+                .iter()
+                .filter(|message| message.id != root_id)
+                .map(|message| message.id.clone())
+                .collect();
+            reply_ids.sort_by(crate::domain::thread_view::compare_message_ids);
+            // In the main thread Robin has seen nothing since the first
+            // message, so Lena's reply is new (Robin's own reply never is).
+            let mark = if root_id.0 == DEMO_THREAD_ROOT_ID {
+                Some(root_id.clone())
+            } else {
+                reply_ids.last().cloned()
+            };
+            if let Some(thread) = crate::domain::thread_view::read_thread(
+                &conversation_id,
+                &root_id,
+                messages,
+                mark.as_ref(),
+                None,
+                &me,
+            ) {
+                read.threads.push(thread);
+            }
+        }
+    }
+    read
+}
+
 /// Builds view-model rows with the same grouping rules as the live store projection.
 fn demo_timeline(conversation_id: &ConversationId) -> TimelineModel {
     const GROUP_WINDOW_MS: i64 = 15 * 60 * 1000;
@@ -1412,6 +1470,7 @@ impl AppModels {
             },
             new_chat: NewChatModel::default(),
             thread_pane,
+            threads_inbox: super::threads_inbox::ThreadsInboxState::from_read(demo_threads_answer()),
             profile_panel: ProfilePanelModel::default(),
             overlay: OverlayModel {
                 new_chat_open: false,
@@ -1451,6 +1510,7 @@ impl AppModels {
             quick_switcher_search_corpus_dirty: false,
             composer_drafts: HashMap::new(),
             thread_reply_drafts: HashMap::new(),
+            thread_draft_conversation: None,
             pending_send_outcomes: HashMap::new(),
             send_attempt_count: 0,
         };
@@ -1521,7 +1581,10 @@ impl AppModels {
                 self.search.highlighted_index = (!self.search.results.is_empty()).then_some(0);
                 self.set_right_pane(RightPaneMode::Hidden);
             }
-            Route::Activity { .. } | Route::Preferences | Route::WorkspaceHome { .. } => {
+            Route::Activity { .. }
+            | Route::Threads { .. }
+            | Route::Preferences
+            | Route::WorkspaceHome { .. } => {
                 self.set_right_pane(RightPaneMode::Hidden);
             }
             Route::ActiveCall { .. } => {

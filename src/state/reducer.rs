@@ -156,6 +156,15 @@ fn reduce_ui_action(state: &mut UiState, action: UiAction) -> ReducerOutput {
             state.navigation.current_route = Some(route.clone());
             state.sidebar.highlighted_route = Some(route.clone());
 
+            // G3: the Threads view closes the thread panel (E5; drafts stay in
+            // `state.drafts`) and only reads the local thread list (F3).
+            if matches!(route, Route::Threads { .. }) {
+                close_thread_panel(state);
+                return ReducerOutput {
+                    effects: vec![Effect::Backend(BackendCommand::LoadThreadsInbox)],
+                };
+            }
+
             let Some(conversation_id) = conversation_id_from_route(&route) else {
                 // Leaving for Activity, Search or a home page leaves the
                 // conversation too.
@@ -252,9 +261,17 @@ fn reduce_ui_action(state: &mut UiState, action: UiAction) -> ReducerOutput {
                 state.thread.replies.clear();
             }
             state.thread.root_message_id = Some(root_id.clone());
+            // G3 (F5): a draft belongs to one conversation's thread.
             state.thread.reply_draft = state
-                .drafts
-                .get(&DraftKey::Thread(root_id.clone()))
+                .timeline
+                .conversation_id
+                .clone()
+                .and_then(|conversation_id| {
+                    state.drafts.get(&DraftKey::Thread {
+                        conversation_id,
+                        root_id: root_id.clone(),
+                    })
+                })
                 .map(|draft| draft.text.clone())
                 .unwrap_or_default();
             state.thread.loading = true;
@@ -268,6 +285,10 @@ fn reduce_ui_action(state: &mut UiState, action: UiAction) -> ReducerOutput {
                 })],
             }
         }
+        // G3 (F3): "Try again" only reads the local thread list.
+        UiAction::ReloadThreadsInbox => ReducerOutput {
+            effects: vec![Effect::Backend(BackendCommand::LoadThreadsInbox)],
+        },
         UiAction::CloseRightPane => {
             state.backend.profile_panel.selected_user = None;
             state.navigation.active_thread_root = None;
@@ -306,6 +327,7 @@ fn reduce_ui_action(state: &mut UiState, action: UiAction) -> ReducerOutput {
                         Some(Route::Channel { workspace_id, .. })
                         | Some(Route::DirectMessage { workspace_id, .. })
                         | Some(Route::Activity { workspace_id })
+                        | Some(Route::Threads { workspace_id })
                         | Some(Route::Search { workspace_id, .. })
                         | Some(Route::WorkspaceHome { workspace_id })
                         | Some(Route::ActiveCall { workspace_id, .. }) => {
@@ -408,6 +430,7 @@ fn reduce_ui_action(state: &mut UiState, action: UiAction) -> ReducerOutput {
                     Some(Route::Channel { workspace_id, .. })
                     | Some(Route::DirectMessage { workspace_id, .. })
                     | Some(Route::Activity { workspace_id })
+                    | Some(Route::Threads { workspace_id })
                     | Some(Route::Search { workspace_id, .. })
                     | Some(Route::WorkspaceHome { workspace_id })
                     | Some(Route::ActiveCall { workspace_id, .. }) => {
@@ -440,7 +463,13 @@ fn reduce_ui_action(state: &mut UiState, action: UiAction) -> ReducerOutput {
             ReducerOutput::default()
         }
         UiAction::UpdateDraft { key, text } => {
-            if let DraftKey::Thread(_) = &key {
+            if let DraftKey::Thread {
+                conversation_id,
+                root_id,
+            } = &key
+                && state.timeline.conversation_id.as_ref() == Some(conversation_id)
+                && state.thread.root_message_id.as_ref() == Some(root_id)
+            {
                 state.thread.reply_draft = text.clone();
             }
             state.drafts.entry(key.clone()).or_default().text = text;
@@ -481,10 +510,18 @@ fn reduce_ui_action(state: &mut UiState, action: UiAction) -> ReducerOutput {
                         })],
                     }
                 }
-                DraftKey::Thread(root_id) => {
-                    let Some(conversation_id) = state.timeline.conversation_id.clone() else {
+                DraftKey::Thread {
+                    conversation_id,
+                    root_id,
+                } => {
+                    // G3 (F5): send only into the thread that is open on screen,
+                    // in its own conversation. Otherwise send nothing and keep
+                    // the draft: the reply would go to the wrong place.
+                    if state.timeline.conversation_id.as_ref() != Some(&conversation_id)
+                        || state.thread.root_message_id.as_ref() != Some(&root_id)
+                    {
                         return ReducerOutput::default();
-                    };
+                    }
                     let reply_to = state
                         .thread
                         .replies
@@ -610,10 +647,16 @@ fn reduce_ui_action(state: &mut UiState, action: UiAction) -> ReducerOutput {
                         })],
                     }
                 }
-                DraftKey::Thread(root_id) => {
-                    let Some(conversation_id) = state.timeline.conversation_id.clone() else {
+                DraftKey::Thread {
+                    conversation_id,
+                    root_id,
+                } => {
+                    // G3 (F5): as for text, only into the thread open on screen.
+                    if state.timeline.conversation_id.as_ref() != Some(&conversation_id)
+                        || state.thread.root_message_id.as_ref() != Some(&root_id)
+                    {
                         return ReducerOutput::default();
-                    };
+                    }
                     let client_message_id = next_client_message_id(state);
                     let op_id = next_op_id(state, "send-attachment");
                     add_pending_message_to_state(
@@ -2075,6 +2118,7 @@ fn reduce_backend_event(state: &mut UiState, event: BackendEvent) -> ReducerOutp
         BackendEvent::KeybaseNotifyStub { .. }
         | BackendEvent::BenchmarkPulse(_)
         | BackendEvent::DesktopNotification(_)
+        | BackendEvent::ThreadsInboxLoaded(_)
         | BackendEvent::LinkedMessageLoaded { .. } => {}
     }
 
@@ -3205,6 +3249,16 @@ fn next_op_id(state: &mut UiState, prefix: &str) -> OpId {
     OpId::new(value)
 }
 
+/// Closes the thread panel. Typed reply drafts stay in `state.drafts`.
+fn close_thread_panel(state: &mut UiState) {
+    state.navigation.active_thread_root = None;
+    state.thread.open = false;
+    state.thread.root_message_id = None;
+    state.thread.replies.clear();
+    state.thread.reply_draft.clear();
+    state.thread.loading = false;
+}
+
 fn next_query_id(state: &mut UiState) -> QueryId {
     let value = format!("query-{}", state.next_op_seq);
     state.next_op_seq += 1;
@@ -3655,6 +3709,10 @@ fn conversation_id_from_route(route: &Route) -> Option<ConversationId> {
         _ => None,
     }
 }
+
+#[cfg(test)]
+#[path = "reducer_thread_refusal_tests.rs"]
+mod thread_refusal_tests;
 
 #[cfg(test)]
 mod tests {
@@ -4743,7 +4801,10 @@ mod tests {
         reduce_ui_action(
             &mut state,
             UiAction::UpdateDraft {
-                key: DraftKey::Thread(MessageId::new("10")),
+                key: DraftKey::Thread {
+                    conversation_id: current.clone(),
+                    root_id: MessageId::new("10"),
+                },
                 text: "unsent reply".into(),
             },
         );

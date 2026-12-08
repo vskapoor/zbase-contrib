@@ -88,6 +88,9 @@ pub enum RoutedBackendCommand {
         conversation: ProviderConversationRef,
         root_message: ProviderMessageRef,
     },
+    LoadThreadsInbox {
+        account_id: AccountId,
+    },
     LoadOlderMessages {
         account_id: AccountId,
         conversation: ProviderConversationRef,

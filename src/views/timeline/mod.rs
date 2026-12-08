@@ -2377,11 +2377,14 @@ impl TimelineList {
         icon: AnyElement,
         listener: impl Fn(&gpui_kit::ClickEvent, &mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
     ) -> AnyElement {
+        // G3 (E6): "Reply in thread" names its key, T, as Slack's does.
+        let tooltip = crate::views::tooltip::TextTooltip::single_line_maybe_shortcut(
+            label.to_string(),
+            (prefix == "message-thread").then(|| "T".to_string()),
+        );
         div()
             .id(SharedString::from(format!("{prefix}-{message_key}")))
-            .tooltip(crate::views::tooltip::TextTooltip::single_line(
-                label.to_string(),
-            ))
+            .tooltip(tooltip)
             .on_click(listener)
             .w(px(BUTTON_SIZE))
             .h(px(BUTTON_SIZE))
