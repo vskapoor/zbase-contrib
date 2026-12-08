@@ -3716,6 +3716,32 @@ impl AppWindow {
             DemoScene::ChatGrouped | DemoScene::ChatPreviewsGrouped => {
                 self.set_sidebar_mode(crate::models::settings_model::SidebarMode::Grouped, cx);
             }
+            DemoScene::ChatStarred | DemoScene::ChatGroupedStarred => {
+                if scene == DemoScene::ChatGroupedStarred {
+                    self.set_sidebar_mode(crate::models::settings_model::SidebarMode::Grouped, cx);
+                }
+                let starred = [
+                    demo::DEMO_GENERAL_ID,
+                    demo::DEMO_DESIGN_ID,
+                    demo::DEMO_DM_ID,
+                ];
+                let routes = self
+                    .models
+                    .sidebar
+                    .recent_rows
+                    .iter()
+                    .map(|recent| recent.row.route.clone())
+                    .filter(|route| {
+                        route
+                            .conversation_key()
+                            .is_some_and(|key| starred.contains(&key))
+                    })
+                    .collect::<Vec<_>>();
+                for route in routes {
+                    self.models.set_starred(&route, true);
+                }
+                self.refresh(cx);
+            }
             DemoScene::ChatGroupedCollapsed => {
                 self.set_sidebar_mode(crate::models::settings_model::SidebarMode::Grouped, cx);
                 self.toggle_sidebar_section_click(
@@ -8279,6 +8305,14 @@ impl AppWindow {
     fn reveal_sidebar_route(&self, route: &Route) {
         use crate::models::sidebar_model::GroupedPosition;
         let sidebar = &self.models.sidebar;
+        // KB-S2: a starred conversation is listed in the Starred section.
+        if let Some(index) = sidebar
+            .visible_starred_rows(&self.models.navigation.current)
+            .position(|recent| &recent.row.route == route)
+        {
+            self.sidebar_handles.starred.scroll_to_item(index);
+            return;
+        }
         match sidebar.mode {
             SidebarMode::Recent => {
                 if let Some(index) = sidebar
@@ -8315,6 +8349,16 @@ impl AppWindow {
             self.reveal_sidebar_route(&self.models.navigation.current);
             self.refresh(cx);
         }
+    }
+
+    /// KB-S2: stars or unstars the open conversation, from its header or the
+    /// command palette. Saved only to this Mac's settings; nothing is sent.
+    pub(crate) fn toggle_star_current(&mut self, cx: &mut Context<Self>) {
+        let route = self.models.navigation.current.clone();
+        if self.models.toggle_star(&route).is_some() {
+            self.persist_settings();
+        }
+        self.refresh(cx);
     }
 
     pub(crate) fn set_sidebar_unread_only(&mut self, unread_only: bool, cx: &mut Context<Self>) {
@@ -10441,6 +10485,7 @@ impl AppWindow {
             "thread" => self.toggle_pane(RightPaneMode::Thread, window, cx),
             "call" => self.start_or_open_call(window, cx),
             "mark-all-read" => self.mark_all_conversations_read(window, cx),
+            "toggle-star" => self.toggle_star_current(cx),
             "next-unread" => {
                 self.jump_to_unread(crate::models::sidebar_model::UnreadJump::Next, window, cx);
                 self.refresh(cx);
@@ -10613,6 +10658,15 @@ impl AppWindow {
         cx: &mut Context<Self>,
     ) {
         self.set_sidebar_mode(SidebarMode::Grouped, cx);
+    }
+
+    fn toggle_star_conversation_action(
+        &mut self,
+        _: &commands::ToggleStarConversation,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.toggle_star_current(cx);
     }
 
     fn toggle_sidebar_unread_only_action(
@@ -11651,6 +11705,7 @@ impl Render for AppWindow {
                     .on_action(cx.listener(Self::sort_sidebar_by_recent_action))
                     .on_action(cx.listener(Self::group_sidebar_by_team_action))
                     .on_action(cx.listener(Self::toggle_sidebar_unread_only_action))
+                    .on_action(cx.listener(Self::toggle_star_conversation_action))
                     .on_action(cx.listener(Self::toggle_thread_pane_action))
                     .on_action(cx.listener(Self::toggle_members_pane_action))
                     .on_action(cx.listener(Self::catch_me_up_action))
@@ -14257,6 +14312,7 @@ mod tests {
             quick_switcher_open: false,
             command_palette_open: false,
             command_palette_catch_up: false,
+            command_palette_starred: None,
             emoji_picker_open: false,
             reaction_target_message_id: None,
             fullscreen_image: None,

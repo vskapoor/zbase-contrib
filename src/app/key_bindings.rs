@@ -54,6 +54,12 @@ pub fn install(cx: &mut App) {
             cx,
         ),
         command_binding(
+            "alt-cmd-s",
+            commands::ToggleStarConversation,
+            Some("Workspace"),
+            cx,
+        ),
+        command_binding(
             "cmd-shift-\\",
             commands::ToggleThreadPane,
             Some("Workspace"),

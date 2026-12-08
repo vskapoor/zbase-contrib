@@ -43,8 +43,18 @@ pub(super) fn render<H: SidebarHost>(
 ) -> AnyElement {
     let split = &handles.split;
     let listing = sidebar.grouped_listing(context.current_route);
-    if sidebar.unread_only && listing.is_empty() {
-        return super::list_caption(super::NO_UNREAD_CAPTION);
+    if listing.is_empty() {
+        // KB-S2: the Starred section above already lists something.
+        if sidebar
+            .visible_starred_rows(context.current_route)
+            .next()
+            .is_some()
+        {
+            return div().flex_1().into_any_element();
+        }
+        if sidebar.unread_only {
+            return super::list_caption(super::NO_UNREAD_CAPTION);
+        }
     }
     let conversations = listing.conversations.as_ref();
     let has_teams = !listing.teams.is_empty();

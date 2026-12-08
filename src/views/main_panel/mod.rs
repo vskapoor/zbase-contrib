@@ -60,6 +60,7 @@ impl MainPanelHost {
                     models.navigation.back_stack.last(),
                     Some(Route::Threads { .. })
                 ),
+                models.star_offer(&models.navigation.current),
                 cx,
             ),
             Route::Search { .. } => SearchView.render(

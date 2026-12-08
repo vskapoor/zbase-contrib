@@ -60,6 +60,7 @@ impl ConversationView {
         settings: &SettingsModel,
         connectivity: &Connectivity,
         back_to_threads: bool,
+        starred: Option<bool>,
         cx: &mut Context<AppWindow>,
     ) -> AnyElement {
         let reduced_motion = settings.reduced_motion;
@@ -134,6 +135,7 @@ impl ConversationView {
                 find_in_chat.open,
                 crate::catch_up::settings::catch_up_commands_available(&settings.catch_up),
                 back_to_threads,
+                starred,
                 cx,
             ))
             .when_some(connection_banner(connectivity, cx), |container, banner| {
@@ -399,6 +401,18 @@ impl ConversationView {
     }
 }
 
+pub(crate) const STAR_ICON: &str = "assets/icons/star.svg";
+pub(crate) const STAR_FILLED_ICON: &str = "assets/icons/star-filled.svg";
+
+/// KB-S2: the header star's icon, color and tooltip for `starred`.
+fn star_look(starred: bool) -> (&'static str, u32, &'static str) {
+    if starred {
+        (STAR_FILLED_ICON, accent(), "Unstar conversation")
+    } else {
+        (STAR_ICON, text_secondary(), "Star conversation")
+    }
+}
+
 fn compact_pinned_preview_text(raw: &str) -> String {
     let mut lines = raw.lines().map(str::trim).filter(|line| !line.is_empty());
     let mut preview_lines = Vec::new();
@@ -495,6 +509,10 @@ fn header_actions(
 }
 
 impl ConversationHeader {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Keep the explicit inputs of this existing view API."
+    )]
     pub fn render(
         &self,
         conversation: &ConversationModel,
@@ -502,6 +520,9 @@ impl ConversationHeader {
         find_open: bool,
         catch_up_available: bool,
         back_to_threads: bool,
+        // KB-S2: `Some(starred)` draws the star; `None` (a channel only
+        // previewed) leaves it out.
+        starred: Option<bool>,
         cx: &mut Context<AppWindow>,
     ) -> AnyElement {
         let kind = &conversation.summary.kind;
@@ -619,7 +640,18 @@ impl ConversationHeader {
                         )
                     })
                     .child(Self::conversation_badge(conversation, cx))
-                    .child(title_content),
+                    // KB-S2: the star sits right after the name, as in Slack.
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .min_w(px(0.))
+                            .child(title_content)
+                            .when_some(starred, |row, starred| {
+                                row.child(Self::star_button(starred, cx))
+                            }),
+                    ),
             )
             .into_any_element();
 
@@ -714,6 +746,34 @@ impl ConversationHeader {
                 (count > 0).then(|| format!("{count} members"))
             }
         }
+    }
+
+    /// KB-S2: the header's star. Filled in the accent while starred; an
+    /// outline otherwise. Clicking it stars or unstars the conversation on
+    /// this Mac only.
+    fn star_button(starred: bool, cx: &mut Context<AppWindow>) -> AnyElement {
+        let (icon, color, label) = star_look(starred);
+        div()
+            .id("conversation-header-star")
+            .w(px(24.))
+            .h(px(24.))
+            .flex_shrink_0()
+            .rounded(px(6.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor(CursorStyle::PointingHand)
+            .hover(|style| style.bg(tint(text_primary(), 0.07)))
+            .tooltip(TextTooltip::with_shortcut(
+                label.to_string(),
+                shortcut_label("⌥⌘S"),
+            ))
+            .on_click(cx.listener(|this, _, _, cx| {
+                cx.stop_propagation();
+                this.toggle_star_current(cx);
+            }))
+            .child(icon_asset(icon, 16., color))
+            .into_any_element()
     }
 
     fn render_action(action: HeaderAction, cx: &mut Context<AppWindow>) -> AnyElement {
@@ -918,6 +978,46 @@ fn connection_banner(
 #[cfg(test)]
 mod tests {
     use super::{ConversationKind, RightPaneMode, header_actions, typing_dot_opacity};
+
+    /// KB-S2: the header star says what a click will do, is filled in the
+    /// accent only while starred, and stands out from the header (3:1, the
+    /// AA level for an icon) in both themes.
+    #[test]
+    fn header_star_reads_as_starred_or_not_in_both_themes() {
+        use crate::app::theme::ThemeVariant;
+        use crate::views::{accent, main_bg, text_secondary, with_theme};
+        let luminance = |color: u32| {
+            let channel = |shift: u32| {
+                let value = ((color >> shift) & 255) as f64 / 255.;
+                if value <= 0.04045 {
+                    value / 12.92
+                } else {
+                    ((value + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0)
+        };
+        let contrast = |a: u32, b: u32| {
+            let (a, b) = (luminance(a), luminance(b));
+            (a.max(b) + 0.05) / (a.min(b) + 0.05)
+        };
+        for theme in [ThemeVariant::Light, ThemeVariant::Dark] {
+            with_theme(theme, || {
+                let (icon, color, label) = super::star_look(true);
+                assert_eq!(
+                    (icon, color, label),
+                    (super::STAR_FILLED_ICON, accent(), "Unstar conversation")
+                );
+                assert!(contrast(color, main_bg()) >= 3.0, "{theme:?} starred");
+                let (icon, color, label) = super::star_look(false);
+                assert_eq!(
+                    (icon, color, label),
+                    (super::STAR_ICON, text_secondary(), "Star conversation")
+                );
+                assert!(contrast(color, main_bg()) >= 3.0, "{theme:?} not starred");
+            });
+        }
+    }
     #[test]
     fn details_and_bots_remain_reachable_in_every_conversation_kind() {
         for kind in [
