@@ -14,7 +14,9 @@ use crate::{
     },
     views::avatar::Avatar,
 };
-use gpui_kit::{AnyElement, Context, Styled, UniformListScrollHandle, px, uniform_list};
+use gpui_kit::{
+    AnyElement, Context, IntoElement, Styled, UniformListScrollHandle, px, uniform_list,
+};
 use std::collections::{HashMap, HashSet};
 
 pub(super) fn render<H: SidebarHost>(
@@ -43,6 +45,10 @@ pub(super) fn render<H: SidebarHost>(
     let live = sidebar.live_previews.clone();
     let owner = cx.entity().downgrade();
     if rows.is_empty() {
+        // KB-S2: the Starred section above already lists something.
+        if sidebar.visible_starred_rows(&current).next().is_some() {
+            return gpui_kit::div().flex_1().into_any_element();
+        }
         return super::list_caption(if !filter.is_empty() {
             "No matching conversations"
         } else if sidebar.unread_only {
@@ -86,6 +92,70 @@ pub(super) fn render<H: SidebarHost>(
     .min_h(px(0.))
     .pr(px(super::SCROLLBAR_GUTTER_PX));
     super::scroll_viewport("sidebar-recent-bounce", scroll, list, reduced_motion)
+}
+
+/// KB-S2: the Starred section at the top of the list, in both layouts: its
+/// label and the starred conversations still listed, newest activity first.
+/// `None` when nothing starred is listed, so the section is not drawn.
+/// Grows with its rows up to two fifths of the list, then scrolls.
+pub(super) fn render_starred<H: SidebarHost>(
+    sidebar: &SidebarModel,
+    avatars: &HashMap<String, SidebarAvatar>,
+    current: &Route,
+    hovered: Option<&str>,
+    scroll: &gpui_kit::ScrollHandle,
+    cx: &mut Context<H>,
+) -> Option<AnyElement> {
+    use gpui_kit::{InteractiveElement, ParentElement, StatefulInteractiveElement, relative};
+    let rows = sidebar
+        .visible_starred_rows(current)
+        .cloned()
+        .collect::<Vec<_>>();
+    if rows.is_empty() {
+        return None;
+    }
+    let ambiguous = ambiguous_channel_labels(&rows);
+    let look = RowLook::new(sidebar.style, sidebar.width_px);
+    let highlighted = sidebar.highlighted_route.as_ref();
+    let elements = rows
+        .iter()
+        .map(|recent| {
+            render_row(
+                recent,
+                &ambiguous,
+                avatars,
+                RowState {
+                    look,
+                    current,
+                    hovered,
+                    highlighted,
+                    live: &sidebar.live_previews,
+                },
+                cx,
+            )
+        })
+        .collect::<Vec<_>>();
+    Some(
+        gpui_kit::div()
+            .flex_shrink_0()
+            .max_h(relative(0.4))
+            .flex()
+            .flex_col()
+            .child(super::section_header("Starred"))
+            .child(
+                gpui_kit::div()
+                    .id("sidebar-starred-list")
+                    .min_h(px(0.))
+                    .flex_shrink(1.)
+                    .flex()
+                    .flex_col()
+                    .overflow_y_scroll()
+                    .track_scroll(scroll)
+                    .pr(px(super::SCROLLBAR_GUTTER_PX))
+                    .children(elements),
+            )
+            .into_any_element(),
+    )
 }
 
 /// Rows in the Previews style, for the menu bar panel. None reads as the open

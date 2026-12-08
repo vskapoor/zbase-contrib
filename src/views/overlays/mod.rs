@@ -131,6 +131,7 @@ impl OverlayHost {
             .when(overlay.command_palette_open, |container| {
                 container.child(Self::render_command_palette(
                     overlay.command_palette_catch_up,
+                    overlay.command_palette_starred,
                     cx,
                 ))
             })
@@ -1087,7 +1088,11 @@ impl OverlayHost {
         }
     }
 
-    fn render_command_palette(catch_up: bool, cx: &mut Context<AppWindow>) -> AnyElement {
+    fn render_command_palette(
+        catch_up: bool,
+        starred: Option<bool>,
+        cx: &mut Context<AppWindow>,
+    ) -> AnyElement {
         div()
             .mt(px(OVERLAY_TOP_PX))
             .w(px(400.))
@@ -1166,6 +1171,20 @@ impl OverlayHost {
                         "previous-unread",
                         cx,
                     ))
+                    // KB-S2: only on a conversation, saying what it will do.
+                    .when_some(starred, |rows, starred| {
+                        rows.child(Self::command_palette_row(
+                            "overlay-command-toggle-star",
+                            if starred {
+                                "Unstar conversation"
+                            } else {
+                                "Star conversation"
+                            },
+                            "",
+                            "toggle-star",
+                            cx,
+                        ))
+                    })
                     .child(Self::command_palette_row(
                         "overlay-command-mark-all-read",
                         "Mark all as read",

@@ -22,6 +22,8 @@ pub mod search_model;
 pub mod settings_model;
 pub mod sidebar_model;
 pub mod sidebar_preview;
+#[cfg(test)]
+mod starred_tests;
 pub mod thread_pane_model;
 pub mod threads_inbox;
 pub mod timeline_model;
@@ -227,6 +229,7 @@ impl AppModels {
                 highlighted_route: Some(route),
                 width_px: crate::views::sidebar_width_for_style(sidebar_style),
                 live_previews: Default::default(),
+                starred: Default::default(),
             },
             conversation: ConversationModel {
                 participant_avatars: Vec::new(),
@@ -497,6 +500,70 @@ impl AppModels {
             .unwrap_or_default();
         // Global, unlike Recent/Grouped: wanting only unread doesn't depend on the account.
         self.sidebar.unread_only = self.settings.sidebar_unread_only;
+        // KB-S2: stars belong to the account, like Recent/Grouped.
+        self.sidebar.starred = self
+            .settings
+            .starred_conversations
+            .get(&self.sidebar_mode_key())
+            .cloned()
+            .unwrap_or_default();
+    }
+
+    /// KB-S2: stars or unstars the conversation at `route` for the signed-in
+    /// account. Returns whether it is now starred, or `None` when `route`
+    /// is not a conversation (nothing changes). Changes only this Mac's
+    /// settings; the caller saves them.
+    pub fn toggle_star(&mut self, route: &Route) -> Option<bool> {
+        let starred = !self.sidebar.is_starred(route);
+        self.set_starred(route, starred).then_some(starred)
+    }
+
+    /// KB-S2: unstars the conversation `conversation_id` (a channel or a
+    /// direct message) for the signed-in account, as when the person leaves
+    /// it. Returns whether it was starred.
+    pub fn unstar_conversation(&mut self, conversation_id: &ConversationId) -> bool {
+        let key = self.sidebar_mode_key();
+        let Some(stars) = self.settings.starred_conversations.get_mut(&key) else {
+            return false;
+        };
+        let channel = stars.remove(&format!("channel:{}", conversation_id.0));
+        let direct = stars.remove(&format!("dm:{}", conversation_id.0));
+        if stars.is_empty() {
+            self.settings.starred_conversations.remove(&key);
+        }
+        self.sidebar.starred = self
+            .settings
+            .starred_conversations
+            .get(&key)
+            .cloned()
+            .unwrap_or_default();
+        channel || direct
+    }
+
+    /// KB-S2: stars (`true`) or unstars the conversation at `route`. Returns
+    /// whether `route` is a conversation that can be starred.
+    pub fn set_starred(&mut self, route: &Route, starred: bool) -> bool {
+        if !sidebar_model::is_starrable(route) {
+            return false;
+        }
+        let key = self.sidebar_mode_key();
+        let entry = self.settings.starred_conversations.entry(key.clone());
+        let stars = entry.or_default();
+        if starred {
+            stars.insert(route.label());
+        } else {
+            stars.remove(&route.label());
+        }
+        if stars.is_empty() {
+            self.settings.starred_conversations.remove(&key);
+        }
+        self.sidebar.starred = self
+            .settings
+            .starred_conversations
+            .get(&key)
+            .cloned()
+            .unwrap_or_default();
+        true
     }
 
     /// Turns "Show unread only" on or off; `false` when it already was.
@@ -1781,6 +1848,9 @@ impl AppModels {
         self.overlay.command_palette_open = next;
         self.overlay.command_palette_catch_up =
             crate::catch_up::settings::catch_up_commands_available(&self.settings.catch_up);
+        let current = &self.navigation.current;
+        self.overlay.command_palette_starred =
+            sidebar_model::is_starrable(current).then(|| self.sidebar.is_starred(current));
     }
 
     pub fn toggle_emoji_picker(&mut self) {
@@ -2341,19 +2411,11 @@ impl AppModels {
     /// sidebar draws, in the same order.
     fn visible_sidebar_routes(&self) -> Vec<Route> {
         let current = &self.navigation.current;
-        match self.sidebar.mode {
-            settings_model::SidebarMode::Recent => self
-                .sidebar
-                .visible_recent_rows(current)
-                .map(|recent| recent.row.route.clone())
-                .collect(),
-            settings_model::SidebarMode::Grouped => self
-                .sidebar
-                .grouped_listing(current)
-                .routes()
-                .cloned()
-                .collect(),
-        }
+        self.sidebar
+            .listed_rows(current)
+            .into_iter()
+            .map(|row| row.route.clone())
+            .collect()
     }
 
     fn timeline_message_ids(&self) -> Vec<MessageId> {

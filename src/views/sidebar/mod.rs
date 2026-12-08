@@ -620,6 +620,8 @@ pub struct SidebarHandles {
     pub conversations: ScrollHandle,
     pub teams: ScrollHandle,
     pub recent: UniformListScrollHandle,
+    /// KB-S2: the Starred section, once it has more rows than room.
+    pub starred: ScrollHandle,
     split: Rc<GroupedSplit>,
 }
 
@@ -631,6 +633,7 @@ impl SidebarHandles {
             conversations: ScrollHandle::new(),
             teams: ScrollHandle::new(),
             recent: UniformListScrollHandle::new(),
+            starred: ScrollHandle::new(),
             split: Rc::new(GroupedSplit {
                 height: Cell::new(None),
                 share: Cell::new(share),
@@ -749,18 +752,19 @@ impl Sidebar {
                 look,
                 cx,
             ))
+            // KB-S2: Starred sits at the top of the list, under Threads, in
+            // both layouts, as in Slack; it is not drawn while nothing
+            // starred is listed.
+            .children(recent::render_starred(
+                sidebar,
+                conversation_avatars,
+                current_route,
+                hovered_row,
+                &handles.starred,
+                cx,
+            ))
             .when(sidebar.mode == SidebarMode::Recent, |root| {
-                root.child(
-                    div()
-                        .pt(px(FIRST_SECTION_GAP_PX))
-                        .h(px(
-                            FIRST_SECTION_GAP_PX + typography::sidebar_px(SECTION_HEADER_PX)
-                        ))
-                        .flex()
-                        .items_center()
-                        .child(section_label("Recent")),
-                )
-                .child(recent::render(
+                root.child(section_header("Recent")).child(recent::render(
                     sidebar,
                     conversation_avatars,
                     current_route,
@@ -1400,6 +1404,20 @@ pub(super) fn list_caption(text: &'static str) -> AnyElement {
         .text_size(typography::caption())
         .text_color(rgb(text_secondary()))
         .child(text)
+        .into_any_element()
+}
+
+/// A list section's label ("Starred", "Recent") with the gap above it.
+pub(super) fn section_header(title: &'static str) -> AnyElement {
+    div()
+        .flex_shrink_0()
+        .pt(px(FIRST_SECTION_GAP_PX))
+        .h(px(
+            FIRST_SECTION_GAP_PX + typography::sidebar_px(SECTION_HEADER_PX)
+        ))
+        .flex()
+        .items_center()
+        .child(section_label(title))
         .into_any_element()
 }
 
