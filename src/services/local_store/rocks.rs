@@ -1013,6 +1013,46 @@ impl LocalStore {
         Ok(direct_replies)
     }
 
+    /// G3: every message in this conversation that has at least one direct
+    /// reply in the cache. Each key is rebuilt and compared, so a conversation
+    /// whose id starts with this one's never leaks in.
+    pub fn load_thread_parent_ids(
+        &self,
+        conversation_id: &ConversationId,
+    ) -> io::Result<Vec<MessageId>> {
+        let messages_cf = self.cf(CF_MESSAGES)?;
+        let prefix = format!("{THREAD_EDGE_PARENT_PREFIX}{}:", conversation_id.0);
+        let mut seen = HashSet::new();
+        let mut parents = Vec::new();
+        let iter = self.db.iterator_cf(
+            &messages_cf,
+            IteratorMode::From(prefix.as_bytes(), Direction::Forward),
+        );
+        for item in iter {
+            let (key, _) = item.map_err(io::Error::other)?;
+            let key_text = String::from_utf8_lossy(&key);
+            let Some(rest) = key_text.strip_prefix(&prefix) else {
+                break;
+            };
+            let mut parts = rest.split(':');
+            let (Some(parent), Some(_sort), Some(child), None) =
+                (parts.next(), parts.next(), parts.next(), parts.next())
+            else {
+                continue;
+            };
+            let parent_id = MessageId::new(parent);
+            let child_id = MessageId::new(child);
+            if thread_edge_parent_key(conversation_id, &parent_id, &child_id) != key_text {
+                continue;
+            }
+            if seen.insert(parent_id.clone()) {
+                parents.push(parent_id);
+            }
+        }
+        parents.sort_by(compare_message_ids);
+        Ok(parents)
+    }
+
     pub fn load_direct_replies(
         &self,
         conversation_id: &ConversationId,
@@ -2229,6 +2269,44 @@ mod tests {
             Some(MessageId::new("10"))
         );
         drop(reopened);
+        let _ = std::fs::remove_dir_all(path);
+    }
+
+    #[test]
+    fn thread_parents_are_listed_per_conversation_only() {
+        let path = temp_rocks_path("thread-parents");
+        let store = LocalStore::open_at(path.clone()).unwrap();
+        let chat = ConversationId::new("kb_conv:abcd");
+        // An id that starts with the first one's, colon included.
+        let lookalike = ConversationId::new("kb_conv:abcd:x");
+        let reply = |conversation: &ConversationId, id: u64, parent: u64| {
+            let mut message = sample_message(conversation, id);
+            message.reply_to = Some(MessageId::new(parent.to_string()));
+            store.persist_message(&message).unwrap();
+        };
+        reply(&chat, 2, 1);
+        reply(&chat, 3, 2);
+        reply(&chat, 11, 10);
+        reply(&lookalike, 8, 7);
+        assert_eq!(
+            store.load_thread_parent_ids(&chat).unwrap(),
+            vec![
+                MessageId::new("1"),
+                MessageId::new("2"),
+                MessageId::new("10")
+            ]
+        );
+        assert_eq!(
+            store.load_thread_parent_ids(&lookalike).unwrap(),
+            vec![MessageId::new("7")]
+        );
+        assert!(
+            store
+                .load_thread_parent_ids(&ConversationId::new("kb_conv:none"))
+                .unwrap()
+                .is_empty()
+        );
+        drop(store);
         let _ = std::fs::remove_dir_all(path);
     }
 

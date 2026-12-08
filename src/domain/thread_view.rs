@@ -9,7 +9,7 @@ use std::cmp::Ordering;
 use std::collections::HashSet;
 
 use crate::domain::{
-    ids::{MessageId, UserId},
+    ids::{ConversationId, MessageId, UserId},
     message::{MessageFragment, MessageRecord, MessageSendState},
 };
 
@@ -171,6 +171,65 @@ pub fn thread_new_replies(
         .count()
 }
 
+/// One thread the person is in, as read from this computer's cache.
+#[derive(Clone, Debug)]
+pub struct ThreadRead {
+    pub conversation_id: ConversationId,
+    pub root: MessageRecord,
+    /// Replies that show as messages, oldest first.
+    pub replies: Vec<MessageRecord>,
+    pub new_replies: usize,
+}
+
+/// Everything one read of the Threads list found. `failed` counts threads that
+/// were found but could not be read; they are never shown as "no threads".
+#[derive(Clone, Debug, Default)]
+pub struct ThreadsRead {
+    pub threads: Vec<ThreadRead>,
+    pub failed: usize,
+}
+
+/// Builds one thread from a cache read of its root and replies. `None` when
+/// the root is missing, is itself a reply, or the person is not in the thread.
+pub fn read_thread(
+    conversation_id: &ConversationId,
+    root_id: &MessageId,
+    messages: Vec<MessageRecord>,
+    stored_mark: Option<&MessageId>,
+    tracking_started_ms: Option<i64>,
+    me: &UserId,
+) -> Option<ThreadRead> {
+    let mut root = None;
+    let mut replies = Vec::new();
+    for message in messages {
+        if &message.conversation_id != conversation_id {
+            continue;
+        }
+        if &message.id == root_id {
+            root = Some(message);
+        } else if matches!(message.send_state, MessageSendState::Sent)
+            && renders_as_message(&message)
+        {
+            replies.push(message);
+        }
+    }
+    let root = root?;
+    if root.reply_to.is_some() || !renders_as_message(&root) || replies.is_empty() {
+        return None;
+    }
+    if !participates(&root, &replies, me) {
+        return None;
+    }
+    replies.sort_by(|left, right| compare_message_ids(&left.id, &right.id));
+    let new_replies = thread_new_replies(&replies, stored_mark, tracking_started_ms, me);
+    Some(ThreadRead {
+        conversation_id: conversation_id.clone(),
+        root,
+        replies,
+        new_replies,
+    })
+}
+
 /// The newest reply id among these, to store as the thread's mark.
 pub fn newest_reply_id(replies: &[MessageRecord]) -> Option<&MessageId> {
     replies
@@ -198,7 +257,6 @@ pub fn seen_mark_after_load(messages: &[MessageRecord]) -> Option<&MessageId> {
 /// A plain sent text message, for tests.
 #[cfg(test)]
 pub fn test_message(conversation_id: &str, id: &str, author: &str) -> MessageRecord {
-    use crate::domain::ids::ConversationId;
     MessageRecord {
         id: MessageId::new(id),
         conversation_id: ConversationId::new(conversation_id),

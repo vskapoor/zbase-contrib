@@ -162,6 +162,8 @@ pub struct AppModels {
     pub search: SearchModel,
     pub new_chat: NewChatModel,
     pub thread_pane: ThreadPaneModel,
+    /// G3: every thread the person is in, for the Threads view and its row.
+    pub threads_inbox: threads_inbox::ThreadsInboxState,
     pub profile_panel: ProfilePanelModel,
     pub overlay: OverlayModel,
     pub call: CallModel,
@@ -263,6 +265,7 @@ impl AppModels {
                 width_px: 360.0,
                 ..ThreadPaneModel::default()
             },
+            threads_inbox: threads_inbox::ThreadsInboxState::default(),
             profile_panel: ProfilePanelModel::default(),
             overlay: OverlayModel::default(),
             call: CallModel::default(),

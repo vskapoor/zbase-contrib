@@ -4,7 +4,7 @@
 use crate::domain::{
     ids::{ConversationId, MessageId},
     message::MessageRecord,
-    thread_view::compare_message_ids,
+    thread_view::{ThreadsRead, compare_message_ids},
 };
 
 /// Threads listed at most, newest activity first.
@@ -97,6 +97,32 @@ pub fn failed_line(failed: usize) -> Option<String> {
 }
 
 impl ThreadsInboxState {
+    /// The state after a read: sorted, capped at [`MAX_THREADS`], or `Failed`
+    /// when the read itself failed.
+    pub fn from_read(read: Result<ThreadsRead, String>) -> Self {
+        let Ok(read) = read else {
+            return Self::Failed;
+        };
+        let mut threads: Vec<ThreadsInboxItem> = read
+            .threads
+            .into_iter()
+            .map(|thread| ThreadsInboxItem {
+                conversation_id: thread.conversation_id,
+                root: thread.root,
+                replies: thread.replies,
+                new_replies: thread.new_replies,
+            })
+            .collect();
+        sort_threads(&mut threads);
+        let more = threads.len() > MAX_THREADS;
+        threads.truncate(MAX_THREADS);
+        Self::Loaded {
+            threads,
+            failed: read.failed,
+            more,
+        }
+    }
+
     pub fn screen(&self) -> ThreadsScreen {
         match self {
             Self::Loading => ThreadsScreen::Loading,

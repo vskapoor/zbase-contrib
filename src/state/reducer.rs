@@ -1994,6 +1994,7 @@ fn reduce_backend_event(state: &mut UiState, event: BackendEvent) -> ReducerOutp
         BackendEvent::KeybaseNotifyStub { .. }
         | BackendEvent::BenchmarkPulse(_)
         | BackendEvent::DesktopNotification(_)
+        | BackendEvent::ThreadsInboxLoaded(_)
         | BackendEvent::LinkedMessageLoaded { .. } => {}
     }
 

@@ -8,6 +8,7 @@ mod updates;
 use super::pane_window::{PaneWindowSizing, left_shift_for_width};
 use crate::domain::desktop_notification::{Attention, DesktopNotification};
 use crate::models::conversation_model::AvatarParticipant;
+use crate::models::threads_inbox::ThreadsInboxState;
 use crate::services::giphy_service::GiphyService;
 use crate::services::github_pr_service::{GithubPrFetchResult, GithubPrService};
 use crate::services::notifications_service::{self, ClickedNotification};
@@ -364,6 +365,8 @@ pub struct AppWindow {
     /// A jump landed on a reply kept out of the conversation: open its thread
     /// (without toggling it closed) on the next render.
     pending_open_thread: Option<MessageId>,
+    /// G3: a Threads list reload is already waiting to run.
+    threads_inbox_reload_scheduled: bool,
     sidebar_conversation_avatars: HashMap<String, SidebarAvatar>,
     /// Second lines of the Previews sidebar style, by conversation id.
     sidebar_previews: HashMap<String, crate::models::sidebar_preview::SidebarPreview>,
@@ -1074,6 +1077,7 @@ impl AppWindow {
             last_thread_reply_count,
             pending_thread_scroll_to_bottom: false,
             pending_open_thread: None,
+            threads_inbox_reload_scheduled: false,
             sidebar_conversation_avatars: HashMap::new(),
             sidebar_previews: HashMap::new(),
             sidebar_typing: HashMap::new(),
@@ -1658,6 +1662,14 @@ impl AppWindow {
                 needs_refresh |= self.refresh_linked_message_rows();
                 continue;
             }
+            if matches!(event, BackendEvent::ThreadsInboxLoaded(_)) {
+                self.apply_threads_inbox(event);
+                needs_refresh = true;
+                continue;
+            }
+            if threads_inbox_affected_by(&event) {
+                self.schedule_threads_inbox_reload(cx);
+            }
             if defer_model_sync {
                 match &event {
                     crate::state::event::BackendEvent::BootstrapLoaded { payload, .. } => {
@@ -2214,6 +2226,54 @@ impl AppWindow {
             Err(_) => {
                 self.linked_messages.remove(&key);
             }
+        }
+    }
+
+    /// G3: asks for the Threads list now. A request that cannot be routed is a
+    /// failed read, shown as "couldn't load", never as "no threads".
+    pub(crate) fn request_threads_inbox(&mut self) {
+        match self
+            .backend_router
+            .route_command(BackendCommand::LoadThreadsInbox)
+        {
+            Ok(events) => {
+                for event in events {
+                    self.apply_threads_inbox(event);
+                }
+            }
+            Err(error) => {
+                tracing::warn!(target: "zbase.threads", ?error, "could not ask for the threads list");
+                self.models.threads_inbox = ThreadsInboxState::Failed;
+            }
+        }
+    }
+
+    /// G3: reloads the Threads list a moment after replies arrive, once for a
+    /// burst of them.
+    fn schedule_threads_inbox_reload(&mut self, cx: &mut Context<Self>) {
+        if self.threads_inbox_reload_scheduled {
+            return;
+        }
+        self.threads_inbox_reload_scheduled = true;
+        cx.spawn(move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+            let background = cx.background_executor().clone();
+            let mut async_app = cx.clone();
+            async move {
+                background.timer(THREADS_INBOX_RELOAD_DELAY).await;
+                let _ = this.update(&mut async_app, |this, cx| {
+                    this.threads_inbox_reload_scheduled = false;
+                    this.request_threads_inbox();
+                    this.refresh(cx);
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// Records a `ThreadsInboxLoaded` answer; ignores any other event.
+    fn apply_threads_inbox(&mut self, event: BackendEvent) {
+        if let BackendEvent::ThreadsInboxLoaded(result) = event {
+            self.models.threads_inbox = ThreadsInboxState::from_read(result);
         }
     }
 
@@ -10638,6 +10698,24 @@ pub(super) fn window_exit_observer(
     .absolute()
     .inset_0()
     .into_any_element()
+}
+
+/// How long the Threads list waits after a reply arrives before it reloads, so
+/// a burst of replies costs one read.
+const THREADS_INBOX_RELOAD_DELAY: Duration = Duration::from_secs(2);
+
+/// G3: events after which the Threads list may have changed: the app's first
+/// load, history arriving, a reply arriving, or a thread being read (which
+/// moves its seen mark).
+fn threads_inbox_affected_by(event: &BackendEvent) -> bool {
+    match event {
+        BackendEvent::BootstrapLoaded { .. }
+        | BackendEvent::HistorySynced { .. }
+        | BackendEvent::WorkspaceSynced { .. } => true,
+        BackendEvent::MessageUpserted(message) => message.reply_to.is_some(),
+        BackendEvent::MessagesPrepended { key, .. } => matches!(key, TimelineKey::Thread { .. }),
+        _ => false,
+    }
 }
 
 impl Render for AppWindow {

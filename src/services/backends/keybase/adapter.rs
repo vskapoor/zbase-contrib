@@ -36,6 +36,7 @@ use crate::{
         },
         route::Route,
         search::SearchResult,
+        thread_view::ThreadsRead,
         user::UserSummary,
     },
     services::{
@@ -1663,6 +1664,27 @@ impl ChatBackend for KeybaseBackend {
             RoutedBackendCommand::SearchUsers {
                 query_id, query, ..
             } => self.schedule_user_search(query_id, query),
+            RoutedBackendCommand::LoadThreadsInbox { .. } => {
+                let now_ms = now_unix_ms();
+                let Some(sender) = self.inbound_sender.clone() else {
+                    return Ok(vec![BackendEvent::ThreadsInboxLoaded(read_threads_inbox(
+                        &self.local_store,
+                        now_ms,
+                    ))]);
+                };
+                let local_store = Arc::clone(&self.local_store);
+                let _ = task_runtime::spawn_task(
+                    TaskPriority::High,
+                    Some("threads_inbox".to_string()),
+                    move || {
+                        let _ = sender.send(BackendEvent::ThreadsInboxLoaded(read_threads_inbox(
+                            &local_store,
+                            now_ms,
+                        )));
+                    },
+                );
+                Ok(Vec::new())
+            }
             RoutedBackendCommand::CreateConversation {
                 op_id,
                 account_id,
@@ -6712,6 +6734,71 @@ fn resolve_thread_root_for_message(
         break;
     }
     current
+}
+
+/// G3: every thread the signed-in person is in, read only from this computer's
+/// cache. A thread that cannot be read is counted in `failed`, never dropped
+/// silently; a read that cannot start at all is an `Err`.
+fn read_threads_inbox(local_store: &LocalStore, now_ms: i64) -> Result<ThreadsRead, String> {
+    let me = local_store
+        .load_account_display_name()
+        .map(UserId::new)
+        .ok_or_else(|| "signed-in user not known yet".to_string())?;
+    let started_ms = local_store
+        .thread_seen_started_ms(now_ms)
+        .map_err(|error| error.to_string())?;
+    let conversations = local_store
+        .load_cached_conversation_ids(usize::MAX)
+        .map_err(|error| error.to_string())?;
+    let mut read = ThreadsRead::default();
+    for conversation_id in conversations {
+        let parents = match local_store.load_thread_parent_ids(&conversation_id) {
+            Ok(parents) => parents,
+            Err(error) => {
+                warn!(target: "zbase.threads", %error, "could not list threads in a conversation");
+                read.failed += 1;
+                continue;
+            }
+        };
+        for parent in parents {
+            let root = match local_store.get_message(&conversation_id, &parent) {
+                Ok(Some(message)) if message.reply_to.is_none() => message,
+                // A reply with replies of its own, or a root not in the cache.
+                Ok(_) => continue,
+                Err(error) => {
+                    warn!(target: "zbase.threads", %error, "could not read a thread's first message");
+                    read.failed += 1;
+                    continue;
+                }
+            };
+            let loaded = local_store
+                .load_thread_messages(&conversation_id, &root.id)
+                .and_then(|messages| {
+                    local_store
+                        .load_thread_seen_mark(&conversation_id, &root.id)
+                        .map(|mark| (messages, mark))
+                });
+            match loaded {
+                Ok((messages, mark)) => {
+                    if let Some(thread) = crate::domain::thread_view::read_thread(
+                        &conversation_id,
+                        &root.id,
+                        messages,
+                        mark.as_ref(),
+                        Some(started_ms),
+                        &me,
+                    ) {
+                        read.threads.push(thread);
+                    }
+                }
+                Err(error) => {
+                    warn!(target: "zbase.threads", %error, "could not read a thread");
+                    read.failed += 1;
+                }
+            }
+        }
+    }
+    Ok(read)
 }
 
 /// G3 (E4): moves the thread's local seen mark to the newest message just

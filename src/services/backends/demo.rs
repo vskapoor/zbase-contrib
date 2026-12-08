@@ -217,6 +217,11 @@ impl ChatBackend for DemoBackend {
                     cursor: None,
                 }]
             }
+            RoutedBackendCommand::LoadThreadsInbox { .. } => {
+                vec![BackendEvent::ThreadsInboxLoaded(Ok(
+                    demo::demo_threads_read(),
+                ))]
+            }
             RoutedBackendCommand::LoadOlderMessages { conversation, .. } => {
                 vec![BackendEvent::MessagesPrepended {
                     key: TimelineKey::Conversation(ConversationId::new(conversation.0)),
