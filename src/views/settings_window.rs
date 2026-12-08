@@ -3,16 +3,20 @@
 //! window owns the settings; this window renders them and writes changes back.
 use crate::views::typography;
 use crate::{
-    app::{commands, theme::resolve_theme},
+    app::{
+        commands,
+        theme::{ThemeVariant, resolve_theme},
+    },
     views::{
         app_window::AppWindow,
         is_dark_theme,
-        preferences::{PreferencesView, SettingsSection},
+        preferences::{BuildLine, PreferencesView, SettingsSection},
+        selectable_text::SelectableText,
         shell_border, text_primary, with_theme,
     },
 };
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext, Bounds, Context, FocusHandle, Focusable, FontWeight,
+    AnyWindowHandle, App, AppContext, Bounds, Context, Entity, FocusHandle, Focusable, FontWeight,
     InteractiveElement, IntoElement, ParentElement, Pixels, Render, ScrollHandle, Styled,
     Subscription, TitlebarOptions, WeakEntity, Window, WindowBackgroundAppearance, WindowBounds,
     WindowOptions, div, point, px, rgb, size,
@@ -29,6 +33,10 @@ pub struct SettingsWindow {
     main_window: AnyWindowHandle,
     focus_handle: FocusHandle,
     scroll: ScrollHandle,
+    /// The version line at the foot of Settings, with the theme its selection
+    /// colors were taken in; they are fixed when the line is made, so a theme
+    /// change makes a new one.
+    build_line: Option<(ThemeVariant, Entity<SelectableText>)>,
     /// A section to bring to the top on the next render.
     bring_to_top: Option<SettingsSection>,
     /// Whether the request was repeated once the window had laid out: on the
@@ -84,6 +92,7 @@ impl SettingsWindow {
                     main_window,
                     focus_handle: cx.focus_handle(),
                     scroll: ScrollHandle::new(),
+                    build_line: None,
                     bring_to_top: section,
                     repeated: false,
                     _subscriptions: subscriptions,
@@ -148,6 +157,16 @@ impl Focusable for SettingsWindow {
     }
 }
 
+/// The version line: a tab stop, so the keyboard reaches it and ⌘C copies it.
+fn new_build_line(cx: &mut Context<SettingsWindow>) -> Entity<SelectableText> {
+    cx.new(|cx| {
+        SelectableText::new(
+            cx.focus_handle().tab_stop(true),
+            crate::app::about::build_line(),
+        )
+    })
+}
+
 /// Window fill behind the grouped rows: a step darker than the groups in light,
 /// a step below them in dark, like System Settings.
 fn window_bg() -> u32 {
@@ -176,6 +195,15 @@ impl Render for SettingsWindow {
             });
         }
         let theme = resolve_theme(&settings.theme_mode, window.appearance());
+        let build_line = match &self.build_line {
+            Some((made_in, line)) if *made_in == theme => line.clone(),
+            _ => {
+                let line = with_theme(theme, || new_build_line(cx));
+                self.build_line = Some((theme, line.clone()));
+                line
+            }
+        };
+        let build_line_focused = build_line.focus_handle(cx).is_focused(window);
         with_theme(theme, || {
             div()
                 .size_full()
@@ -215,6 +243,10 @@ impl Render for SettingsWindow {
                             &self.app,
                             &self.scroll,
                             bring_to_top,
+                            &BuildLine {
+                                text: build_line,
+                                focused: build_line_focused,
+                            },
                         )),
                 )
         })
