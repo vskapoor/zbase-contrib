@@ -3671,7 +3671,85 @@ impl AppWindow {
                     this.submit_search_input(window, cx);
                 });
             }
+            DemoScene::ThreadsView | DemoScene::ThreadsViewEmpty | DemoScene::ThreadsViewFailed => {
+                self.open_threads_view(window, cx);
+            }
+            DemoScene::ThreadKeptOut | DemoScene::ThreadPanelSlack => {
+                self.open_thread(MessageId::new(demo::DEMO_THREAD_ROOT_ID), window, cx);
+            }
+            DemoScene::ThreadKeyboard => {
+                // As a person would: highlight the message, then press T.
+                self.models.timeline.highlighted_message_id =
+                    Some(MessageId::new(demo::DEMO_THREAD_ROOT_ID));
+                self.reply_in_thread_action(&commands::ReplyInThread, window, cx);
+            }
         }
+        if matches!(
+            scene,
+            DemoScene::Thread
+                | DemoScene::ThreadEmpty
+                | DemoScene::ThreadsView
+                | DemoScene::ThreadsViewEmpty
+                | DemoScene::ThreadsViewFailed
+                | DemoScene::ThreadKeptOut
+                | DemoScene::ThreadPanelSlack
+                | DemoScene::ThreadKeyboard
+        ) {
+            // Once loads have settled, say what the scene shows, for the sweep.
+            cx.spawn(|this: WeakEntity<Self>, cx: &mut AsyncApp| {
+                let mut cx = cx.clone();
+                async move {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(2500))
+                        .await;
+                    let _ = this.update(&mut cx, |this, _| {
+                        tracing::debug!(
+                            "demo.threads.scene_state={}",
+                            this.demo_threads_scene_state()
+                        );
+                    });
+                }
+            })
+            .detach();
+        }
+    }
+
+    /// One line for the thread scene sweep: the route, the right panel and the
+    /// thread open in it, the Threads list's state, and how many replies the
+    /// conversation keeps out.
+    #[cfg(any(test, feature = "demo-fixtures"))]
+    fn demo_threads_scene_state(&self) -> String {
+        use crate::models::threads_inbox::ThreadsScreen;
+        let route = self.models.navigation.current.label();
+        let panel = match self.models.navigation.right_pane {
+            RightPaneMode::Thread => format!(
+                "thread:{}",
+                self.models
+                    .thread_pane
+                    .root_message_id
+                    .as_ref()
+                    .map_or("none", |id| id.0.as_str())
+            ),
+            ref other => format!("{other:?}").to_ascii_lowercase(),
+        };
+        let threads = match self.models.threads_inbox.screen() {
+            ThreadsScreen::Loading => "loading".to_string(),
+            ThreadsScreen::CouldNotLoad => "could-not-load".to_string(),
+            ThreadsScreen::NoThreadsYet => "none-yet".to_string(),
+            ThreadsScreen::List { failed_line } => format!(
+                "list:{}{}",
+                self.models.threads_inbox.threads().len(),
+                if failed_line.is_some() {
+                    "+failed-line"
+                } else {
+                    ""
+                }
+            ),
+        };
+        format!(
+            "route={route};panel={panel};threads={threads};kept_out={}",
+            self.models.timeline.kept_out_replies.len()
+        )
     }
 
     #[cfg(any(test, feature = "demo-fixtures"))]
@@ -10322,6 +10400,36 @@ impl AppWindow {
         }
     }
 
+    /// G3 (E6): T opens the highlighted message's thread, as Enter does, but only
+    /// with nothing else on top (a dialog, a picker, the quick switcher), so the
+    /// key never acts behind something the person is looking at.
+    fn reply_in_thread_action(
+        &mut self,
+        _: &commands::ReplyInThread,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let overlay = &self.models.overlay;
+        let covered = self.bot_ui.form.is_some()
+            || overlay.file_upload_lightbox.is_some()
+            || overlay.quick_switcher_open
+            || overlay.new_chat_open
+            || overlay.command_palette_open
+            || overlay.emoji_picker_open
+            || overlay.fullscreen_image.is_some()
+            || overlay.active_modal.is_some();
+        let in_conversation = matches!(
+            self.models.navigation.current,
+            Route::Channel { .. } | Route::DirectMessage { .. }
+        );
+        match self.models.timeline.highlighted_message_id.clone() {
+            Some(message_id) if in_conversation && !covered => {
+                self.open_thread(message_id, window, cx);
+            }
+            _ => cx.propagate(),
+        }
+    }
+
     fn confirm_primary_action(
         &mut self,
         _: &commands::ConfirmPrimary,
@@ -10931,6 +11039,7 @@ impl Render for AppWindow {
                         &self.profile_scroll,
                         &self.profile_social_scroll,
                         self.thread_unseen_count,
+                        self.models.keep_thread_replies_out(),
                         &capabilities,
                         &self.notification_selects,
                         cx,
@@ -10994,6 +11103,7 @@ impl Render for AppWindow {
                     .capture_action(cx.listener(Self::capture_composer_down))
                     .on_action(cx.listener(Self::accept_autocomplete_action))
                     .on_action(cx.listener(Self::confirm_primary_action))
+                    .on_action(cx.listener(Self::reply_in_thread_action))
                     .on_action(cx.listener(Self::select_previous_action))
                     .on_action(cx.listener(Self::select_next_action))
                     .on_action(cx.listener(Self::select_sidebar_previous_action))

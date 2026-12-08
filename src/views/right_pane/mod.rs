@@ -111,6 +111,7 @@ impl RightPaneHost {
         profile_scroll: &ScrollHandle,
         profile_social_scroll: &ScrollHandle,
         unseen_reply_count: usize,
+        replies_kept_out: bool,
         capabilities: &BackendCapabilities,
         notification_selects: &[Entity<crate::views::select::StyledSelect>; 2],
         cx: &mut Context<AppWindow>,
@@ -129,6 +130,7 @@ impl RightPaneHost {
                 reply_state,
                 thread_scroll,
                 unseen_reply_count,
+                replies_kept_out,
                 cx,
             ),
             RightPaneMode::TeamDetails => {
@@ -229,6 +231,7 @@ impl ThreadPane {
         reply_state: crate::views::composer::ComposerFieldState,
         thread_scroll: &ScrollHandle,
         unseen_reply_count: usize,
+        replies_kept_out: bool,
         cx: &mut Context<AppWindow>,
     ) -> AnyElement {
         let thread_rows = build_thread_message_rows(thread, timeline);
@@ -302,7 +305,7 @@ impl ThreadPane {
                                     if reply_count > 0 {
                                         crate::views::timeline::thread_replies_divider(reply_count)
                                     } else {
-                                        thread_no_replies_note()
+                                        thread_no_replies_note(replies_kept_out)
                                     }
                                 });
                                 div().flex_shrink_0().child(rendered).children(divider)
@@ -1108,7 +1111,14 @@ fn media_frame_size(
 }
 
 /// Under a thread root that has no replies yet: a rule and a quiet prompt.
-fn thread_no_replies_note() -> AnyElement {
+/// Said under a parent with no replies yet. With "Keep thread replies out of
+/// the conversation" on, replies stay here, so the note must not say otherwise.
+pub(crate) const NO_REPLIES_NOTE: &str =
+    "Reply below. Replies also appear in the conversation, quoting this message.";
+pub(crate) const NO_REPLIES_NOTE_KEPT_OUT: &str =
+    "Reply below. Replies stay in this thread; the conversation shows a reply count.";
+
+fn thread_no_replies_note(replies_kept_out: bool) -> AnyElement {
     div()
         .px_4()
         .pt_3()
@@ -1136,9 +1146,11 @@ fn thread_no_replies_note() -> AnyElement {
             div()
                 .text_size(typography::label())
                 .text_color(rgb(text_secondary()))
-                .child(
-                    "Reply below. Replies also appear in the conversation, quoting this message.",
-                ),
+                .child(if replies_kept_out {
+                    NO_REPLIES_NOTE_KEPT_OUT
+                } else {
+                    NO_REPLIES_NOTE
+                }),
         )
         .into_any_element()
 }

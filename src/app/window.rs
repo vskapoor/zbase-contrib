@@ -197,7 +197,8 @@ pub fn open_main_window(cx: &mut App) -> MainWindow {
             let thread_input = cx.new(|cx| {
                 TextField::new_auto_grow(
                     cx.focus_handle(),
-                    "Reply in thread",
+                    // G3 (E7): Slack's prompt in the thread panel's reply box.
+                    "Reply…",
                     thread_text.clone(),
                     6,
                 )

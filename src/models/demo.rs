@@ -1143,6 +1143,18 @@ pub(crate) fn demo_thread_messages(
         .collect()
 }
 
+/// G3: what the demo's Threads read answers for the running scene: nothing
+/// for the empty scene, a failed read for the failed scene, otherwise the
+/// demo's threads.
+pub(crate) fn demo_threads_answer() -> Result<crate::domain::thread_view::ThreadsRead, String> {
+    use crate::app::demo::DemoScene;
+    match DemoScene::from_env() {
+        DemoScene::ThreadsViewEmpty => Ok(crate::domain::thread_view::ThreadsRead::default()),
+        DemoScene::ThreadsViewFailed => Err("demo: this scene's threads read fails".to_string()),
+        _ => Ok(demo_threads_read()),
+    }
+}
+
 /// G3: the demo's Threads list, built by the same rule as the real read.
 /// Robin has seen every reply except Lena's in the main demo thread.
 pub(crate) fn demo_threads_read() -> crate::domain::thread_view::ThreadsRead {
@@ -1412,9 +1424,7 @@ impl AppModels {
             },
             new_chat: NewChatModel::default(),
             thread_pane,
-            threads_inbox: super::threads_inbox::ThreadsInboxState::from_read(Ok(
-                demo_threads_read(),
-            )),
+            threads_inbox: super::threads_inbox::ThreadsInboxState::from_read(demo_threads_answer()),
             profile_panel: ProfilePanelModel::default(),
             overlay: OverlayModel {
                 new_chat_open: false,

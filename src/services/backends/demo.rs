@@ -218,9 +218,7 @@ impl ChatBackend for DemoBackend {
                 }]
             }
             RoutedBackendCommand::LoadThreadsInbox { .. } => {
-                vec![BackendEvent::ThreadsInboxLoaded(Ok(
-                    demo::demo_threads_read(),
-                ))]
+                vec![BackendEvent::ThreadsInboxLoaded(demo::demo_threads_answer())]
             }
             RoutedBackendCommand::LoadOlderMessages { conversation, .. } => {
                 vec![BackendEvent::MessagesPrepended {

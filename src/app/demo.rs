@@ -69,6 +69,15 @@ pub enum DemoScene {
     FeaturedZoomReview,
     Thread,
     ThreadEmpty,
+    /// G3: the Threads view, its empty and failed states, a thread whose
+    /// replies are kept out of the conversation, the Slack-style panel, and a
+    /// thread opened with the T key.
+    ThreadsView,
+    ThreadsViewEmpty,
+    ThreadsViewFailed,
+    ThreadKeptOut,
+    ThreadPanelSlack,
+    ThreadKeyboard,
     Profile,
     Preferences,
     QuickSwitcher,
@@ -99,7 +108,7 @@ pub enum DemoScene {
 }
 
 impl DemoScene {
-    pub const ALL: [Self; 50] = [
+    pub const ALL: [Self; 56] = [
         Self::Chat,
         Self::ChatGrouped,
         Self::TeamDetails,
@@ -129,6 +138,12 @@ impl DemoScene {
         Self::FeaturedZoomReview,
         Self::Thread,
         Self::ThreadEmpty,
+        Self::ThreadsView,
+        Self::ThreadsViewEmpty,
+        Self::ThreadsViewFailed,
+        Self::ThreadKeptOut,
+        Self::ThreadPanelSlack,
+        Self::ThreadKeyboard,
         Self::Profile,
         Self::Preferences,
         Self::QuickSwitcher,
@@ -183,6 +198,12 @@ impl DemoScene {
             Self::FeaturedZoomReview => "featured-zoom-review",
             Self::Thread => "thread",
             Self::ThreadEmpty => "thread-empty",
+            Self::ThreadsView => "threads-view",
+            Self::ThreadsViewEmpty => "threads-view-empty",
+            Self::ThreadsViewFailed => "threads-view-failed",
+            Self::ThreadKeptOut => "thread-kept-out",
+            Self::ThreadPanelSlack => "thread-panel-slack",
+            Self::ThreadKeyboard => "thread-keyboard",
             Self::Profile => "profile",
             Self::Preferences => "preferences",
             Self::QuickSwitcher => "quick-switcher",
@@ -265,7 +286,10 @@ impl DemoScene {
 /// `ZBASE_DEMO_THREADS_IN_THREAD_ONLY=1|0` turns "Keep thread replies out of
 /// the conversation" on or off for this demo run only.
 pub fn threads_in_thread_only_override() -> Option<bool> {
-    let raw = std::env::var(ENV_DEMO_THREADS_IN_THREAD_ONLY).ok()?;
+    let Ok(raw) = std::env::var(ENV_DEMO_THREADS_IN_THREAD_ONLY) else {
+        // The kept-out scene is about the setting, so it runs with it on.
+        return (DemoScene::from_env() == DemoScene::ThreadKeptOut).then_some(true);
+    };
     match raw.trim().to_ascii_lowercase().as_str() {
         "1" | "true" | "on" => Some(true),
         "0" | "false" | "off" => Some(false),

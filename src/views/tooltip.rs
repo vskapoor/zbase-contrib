@@ -37,6 +37,14 @@ impl TextTooltip {
         Self::build(text, Some(shortcut), true)
     }
 
+    /// One-line tooltip with a shortcut when there is one.
+    pub fn single_line_maybe_shortcut(
+        text: String,
+        shortcut: Option<String>,
+    ) -> impl Fn(&mut Window, &mut gpui_kit::App) -> gpui_kit::AnyView + 'static {
+        Self::build(text, shortcut, true)
+    }
+
     fn build(
         text: String,
         shortcut: Option<String>,
