@@ -344,9 +344,6 @@ enum ToolbarAction {
     Updates,
 }
 
-/// What the toolbar above the list reflects about the window: whether history
-/// can go back or forward, whether a utility page (Search) is showing, and
-/// which sidebar menu is open.
 /// Element and hover id of the Threads row.
 pub const THREADS_ROW_ID: &str = "sidebar-threads";
 
@@ -360,6 +357,9 @@ pub struct ThreadsRowState {
     pub failed: bool,
 }
 
+/// What the toolbar above the list reflects about the window: whether history
+/// can go back or forward, whether a utility page (Search) is showing, and
+/// which sidebar menu is open; and what the Threads row shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SidebarChrome {
     pub update_available: bool,

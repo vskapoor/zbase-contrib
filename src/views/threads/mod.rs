@@ -65,12 +65,24 @@ impl ThreadsView {
                     )),
                 ))
                 .into_any_element(),
-                ThreadsScreen::NoThreadsYet => empty_state(
-                    THREAD_ICON,
-                    NO_THREADS_TITLE,
-                    Some(NO_THREADS_BODY.to_string()),
-                )
-                .into_any_element(),
+                // E3: say what the list covers here too, where an empty list
+                // could otherwise read as "you are in no threads anywhere".
+                ThreadsScreen::NoThreadsYet => div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.))
+                    .child(empty_state(
+                        THREAD_ICON,
+                        NO_THREADS_TITLE,
+                        Some(NO_THREADS_BODY.to_string()),
+                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .justify_center()
+                            .child(Self::note(COVERAGE_LINE)),
+                    )
+                    .into_any_element(),
                 ThreadsScreen::List { failed_line } => {
                     let more = matches!(
                         state,

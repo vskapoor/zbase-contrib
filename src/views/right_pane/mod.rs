@@ -2601,3 +2601,91 @@ fn find_message_record(timeline: &TimelineModel, message_id: &MessageId) -> Opti
         (&message_row.message.id == message_id).then_some(message_row.message.clone())
     })
 }
+
+#[cfg(test)]
+mod thread_panel_union_tests {
+    use super::*;
+    use crate::domain::{
+        ids::ConversationId,
+        message::MessageSendState,
+        presence::{Availability, Presence},
+    };
+
+    fn message(id: &str, conversation: &str, root: Option<&str>) -> MessageRecord {
+        MessageRecord {
+            bot_username: None,
+            id: MessageId::new(id),
+            conversation_id: ConversationId::new(conversation),
+            author_id: UserId::new("lena"),
+            reply_to: root.map(MessageId::new),
+            thread_root_id: root.map(MessageId::new),
+            timestamp_ms: Some(100),
+            event: None,
+            link_previews: Vec::new(),
+            permalink: String::new(),
+            fragments: vec![MessageFragment::Text(format!("message {id}"))],
+            source_text: None,
+            attachments: Vec::new(),
+            reactions: Vec::new(),
+            thread_reply_count: 0,
+            send_state: MessageSendState::Sent,
+            edited: None,
+        }
+    }
+
+    fn row(message: MessageRecord) -> TimelineRow {
+        TimelineRow::Message(MessageRow {
+            author: UserSummary {
+                id: message.author_id.clone(),
+                display_name: "Lena".to_string(),
+                title: String::new(),
+                avatar_asset: None,
+                presence: Presence {
+                    availability: Availability::Unknown,
+                    status_text: None,
+                },
+                affinity: Affinity::None,
+            },
+            message,
+            show_header: true,
+        })
+    }
+
+    /// S26 (F1): a reply kept out of the conversation shows in its thread even
+    /// when the thread's own read failed and returned nothing.
+    #[test]
+    fn kept_out_replies_show_in_the_panel_when_the_threads_own_read_is_empty() {
+        let timeline = TimelineModel {
+            conversation_id: ConversationId::new("c"),
+            rows: vec![row(message("1", "c", None))],
+            kept_out_messages: vec![message("2", "c", Some("1")), message("3", "c", Some("9"))],
+            ..TimelineModel::default()
+        };
+        let thread = ThreadPaneModel {
+            root_message_id: Some(MessageId::new("1")),
+            ..ThreadPaneModel::default()
+        };
+        let ids: Vec<String> = build_thread_message_rows(&thread, &timeline)
+            .into_iter()
+            .map(|row| row.message.id.0)
+            .collect();
+        assert_eq!(ids, ["1", "2"], "the parent, then its kept-out reply only");
+    }
+
+    /// A kept-out reply from another conversation with the same parent id never
+    /// shows in this thread: message ids repeat across conversations.
+    #[test]
+    fn kept_out_replies_from_another_conversation_stay_out() {
+        let timeline = TimelineModel {
+            conversation_id: ConversationId::new("c"),
+            rows: vec![row(message("1", "c", None))],
+            kept_out_messages: vec![message("2", "other", Some("1"))],
+            ..TimelineModel::default()
+        };
+        let thread = ThreadPaneModel {
+            root_message_id: Some(MessageId::new("1")),
+            ..ThreadPaneModel::default()
+        };
+        assert_eq!(build_thread_message_rows(&thread, &timeline).len(), 1);
+    }
+}

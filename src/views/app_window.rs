@@ -1677,8 +1677,9 @@ impl AppWindow {
                 needs_refresh |= self.refresh_linked_message_rows();
                 continue;
             }
-            if matches!(event, BackendEvent::ThreadsInboxLoaded(_)) {
-                self.apply_threads_inbox(event);
+            if Self::is_threads_inbox_answer(&event) {
+                self.record_threads_inbox_answer(event);
+                self.sync_sidebar_view_state(cx);
                 needs_refresh = true;
                 continue;
             }
@@ -2253,13 +2254,26 @@ impl AppWindow {
         {
             Ok(events) => {
                 for event in events {
-                    self.apply_threads_inbox(event);
+                    self.record_threads_inbox_answer(event);
                 }
             }
             Err(error) => {
                 tracing::warn!(target: "zbase.threads", ?error, "could not ask for the threads list");
                 self.models.threads_inbox = ThreadsInboxState::Failed;
             }
+        }
+    }
+
+    /// The Threads list's own answer, or a failure to ask for it.
+    fn is_threads_inbox_answer(event: &BackendEvent) -> bool {
+        matches!(event, BackendEvent::ThreadsInboxLoaded(_)) || is_threads_inbox_failure(event)
+    }
+
+    /// Records the Threads list's answer: a list, or a failed read when the
+    /// request could not be made. Ignores any other event.
+    fn record_threads_inbox_answer(&mut self, event: BackendEvent) {
+        if let Some(state) = threads_inbox_state_from(event) {
+            self.models.threads_inbox = state;
         }
     }
 
@@ -2283,13 +2297,6 @@ impl AppWindow {
             }
         })
         .detach();
-    }
-
-    /// Records a `ThreadsInboxLoaded` answer; ignores any other event.
-    fn apply_threads_inbox(&mut self, event: BackendEvent) {
-        if let BackendEvent::ThreadsInboxLoaded(result) = event {
-            self.models.threads_inbox = ThreadsInboxState::from_read(result);
-        }
     }
 
     /// Records a `LinkedMessageLoaded` answer; returns whether `event` was one.
@@ -3896,7 +3903,12 @@ impl AppWindow {
     fn threads_row_state(&self) -> crate::views::sidebar::ThreadsRowState {
         crate::views::sidebar::ThreadsRowState {
             with_new_replies: self.models.threads_inbox.threads_with_new_replies(),
-            failed: matches!(self.models.threads_inbox, ThreadsInboxState::Failed),
+            // Whatever the view shows as "Couldn't load threads" (a failed read,
+            // or every thread failing), the row marks too (F2).
+            failed: matches!(
+                self.models.threads_inbox.screen(),
+                crate::models::threads_inbox::ThreadsScreen::CouldNotLoad
+            ),
         }
     }
 
@@ -4249,6 +4261,12 @@ impl AppWindow {
 
             pending_effects.clear();
             for event in events {
+                // G3 (F2): the Threads list's answer, or its failure to be
+                // asked, belongs to the list here; the store ignores both.
+                if Self::is_threads_inbox_answer(&event) {
+                    self.record_threads_inbox_answer(event);
+                    continue;
+                }
                 if is_quick_switcher_search || is_find_in_chat_search {
                     let maybe_handled = if let crate::state::event::BackendEvent::SearchResults {
                         query_id,
@@ -10423,8 +10441,10 @@ impl AppWindow {
             Route::Channel { .. } | Route::DirectMessage { .. }
         );
         match self.models.timeline.highlighted_message_id.clone() {
+            // Slack's T only opens: on the open thread's own message it leaves
+            // the panel as it is (Enter keeps Zbase's toggle).
             Some(message_id) if in_conversation && !covered => {
-                self.open_thread(message_id, window, cx);
+                self.open_thread_showing(message_id, window, cx);
             }
             _ => cx.propagate(),
         }
@@ -10875,8 +10895,62 @@ pub(super) fn window_exit_observer(
 }
 
 /// How long the Threads list waits after a reply arrives before it reloads, so
-/// a burst of replies costs one read.
-const THREADS_INBOX_RELOAD_DELAY: Duration = Duration::from_secs(2);
+/// a burst of replies (or a history sync) costs one read every few seconds.
+const THREADS_INBOX_RELOAD_DELAY: Duration = Duration::from_secs(5);
+
+/// G3 (F2): the request for the Threads list could not be made.
+fn is_threads_inbox_failure(event: &BackendEvent) -> bool {
+    matches!(
+        event,
+        BackendEvent::CommandFailed { command, .. }
+            if matches!(command.as_ref(), BackendCommand::LoadThreadsInbox)
+    )
+}
+
+/// G3 (F2): what the Threads list becomes after `event`: the list read, or a
+/// failed read when the request could not be made; `None` for any other event.
+fn threads_inbox_state_from(event: BackendEvent) -> Option<ThreadsInboxState> {
+    if is_threads_inbox_failure(&event) {
+        tracing::warn!(target: "zbase.threads", "could not ask for the threads list");
+        return Some(ThreadsInboxState::Failed);
+    }
+    match event {
+        BackendEvent::ThreadsInboxLoaded(result) => Some(ThreadsInboxState::from_read(result)),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod threads_inbox_answer_tests {
+    use super::*;
+    use crate::models::threads_inbox::ThreadsScreen;
+
+    #[test]
+    fn a_request_that_could_not_be_made_is_a_failed_read_never_no_threads() {
+        let event = BackendEvent::CommandFailed {
+            command: Box::new(BackendCommand::LoadThreadsInbox),
+            error: "no account backend".to_string(),
+        };
+        let state = threads_inbox_state_from(event).expect("the list's own failure");
+        assert_eq!(state.screen(), ThreadsScreen::CouldNotLoad);
+    }
+
+    #[test]
+    fn an_answer_is_recorded_as_read() {
+        let loaded = BackendEvent::ThreadsInboxLoaded(Ok(Default::default()));
+        let state = threads_inbox_state_from(loaded).expect("the list's answer");
+        assert_eq!(state.screen(), ThreadsScreen::NoThreadsYet);
+        let failed_read = BackendEvent::ThreadsInboxLoaded(Err("cache".to_string()));
+        assert_eq!(
+            threads_inbox_state_from(failed_read).map(|state| state.screen()),
+            Some(ThreadsScreen::CouldNotLoad)
+        );
+        assert!(
+            threads_inbox_state_from(BackendEvent::ThreadsInboxLoaded(Ok(Default::default())))
+                .is_some()
+        );
+    }
+}
 
 /// G3: events after which the Threads list may have changed: the app's first
 /// load, history arriving, a reply arriving, or a thread being read (which

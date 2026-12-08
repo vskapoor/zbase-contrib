@@ -79,14 +79,15 @@ pub fn replies_kept_out(messages: &[MessageRecord], keep_out: bool) -> HashSet<M
         .collect();
     // A root must be a top-level message: a reply standing in as a root (its
     // real root was not cached when it arrived) does not carry the thread line.
-    let shown_roots: HashSet<&MessageId> = messages
+    // Keyed by conversation too: message ids are unique only within one.
+    let shown_roots: HashSet<(&ConversationId, &MessageId)> = messages
         .iter()
         .filter(|message| {
             message.reply_to.is_none()
                 && renders_as_message(message)
                 && !deleted.contains(&message.id)
         })
-        .map(|message| &message.id)
+        .map(|message| (&message.conversation_id, &message.id))
         .collect();
     for message in messages {
         let Some(root) = reply_root(message) else {
@@ -98,21 +99,11 @@ pub fn replies_kept_out(messages: &[MessageRecord], keep_out: bool) -> HashSet<M
         if !renders_as_message(message) || deleted.contains(&message.id) {
             continue;
         }
-        if shown_roots.contains(root) && root_is_in_conversation(messages, root, message) {
+        if shown_roots.contains(&(&message.conversation_id, root)) {
             kept_out.insert(message.id.clone());
         }
     }
     kept_out
-}
-
-fn root_is_in_conversation(
-    messages: &[MessageRecord],
-    root: &MessageId,
-    reply: &MessageRecord,
-) -> bool {
-    messages
-        .iter()
-        .any(|message| &message.id == root && message.conversation_id == reply.conversation_id)
 }
 
 fn mentions(message: &MessageRecord, me: &UserId) -> bool {
