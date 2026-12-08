@@ -11011,8 +11011,12 @@ impl AppWindow {
                 self.submit_search_input(window, cx);
             }
         } else if self.composer_input.focus_handle(cx).is_focused(window) {
+            self.composer_input
+                .update(cx, |input, cx| input.finish_word_at_caret(cx));
             self.send_composer_message(window, cx);
         } else if self.thread_input.focus_handle(cx).is_focused(window) {
+            self.thread_input
+                .update(cx, |input, cx| input.finish_word_at_caret(cx));
             self.send_thread_reply(window, cx);
         } else if matches!(self.models.navigation.current, Route::Search { .. }) {
             if let Some(index) = self.models.search.highlighted_index {
