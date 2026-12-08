@@ -960,6 +960,212 @@ fn text_context_menu_preserves_selection_and_reuses_clipboard_edits(cx: &mut Tes
     .unwrap();
 }
 
+/// A made-up Text Replacements entry: "zqk" becomes "Zebra quick!". Like the
+/// Mac's list, it matches only a whole word ending at the end of the text.
+fn fake_replacements(text: &str) -> Option<super::input::text_replacement::TextReplacement> {
+    [("zqk", "Zebra quick!"), ("nlq", "first\nsecond")]
+        .into_iter()
+        .find_map(|(shortcut, phrase)| {
+            let before = text.strip_suffix(shortcut)?;
+            let whole_word = before
+                .chars()
+                .next_back()
+                .is_none_or(|ch| !ch.is_alphanumeric());
+            whole_word.then(|| super::input::text_replacement::TextReplacement {
+                range: before.len()..text.len(),
+                text: phrase.to_owned(),
+            })
+        })
+}
+
+fn open_replacement_field(
+    cx: &mut TestAppContext,
+    multiline: bool,
+) -> (gpui_kit::AnyWindowHandle, Entity<InputFixture>) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::app::key_bindings::install(cx);
+    });
+    cx.update(|cx| {
+        gpui_kit::open_window(Default::default(), cx, |window, cx| {
+            let input = cx.new(|cx| {
+                let mut field = if multiline {
+                    TextField::new_auto_grow(cx.focus_handle(), "Message", String::new(), 8)
+                } else {
+                    TextField::new(cx.focus_handle(), "Search", String::new())
+                };
+                field.set_replacement_lookup(fake_replacements);
+                field
+            });
+            window.focus(&input.focus_handle(cx), cx);
+            cx.new(|_| InputFixture(input))
+        })
+        .unwrap()
+    })
+}
+
+/// Types one character at a time, as the keyboard does.
+fn type_keys(window: &mut gpui_kit::Window, text: &str, cx: &mut gpui_kit::App) {
+    for ch in text.chars() {
+        window.input(&ch.to_string(), cx);
+    }
+}
+
+#[gpui_kit::test]
+fn typing_a_text_replacement_shortcut_then_space_replaces_it(cx: &mut TestAppContext) {
+    let (window, view) = open_replacement_field(cx, true);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let input = view.read(cx).0.clone();
+        type_keys(window, "say zqk ", cx);
+        assert_eq!(input.read(cx).text(), "say Zebra quick! ");
+        type_keys(window, "now", cx);
+        assert_eq!(input.read(cx).text(), "say Zebra quick! now");
+        let end = input.read(cx).text().len();
+        assert_eq!(input.read(cx).selected_range(), end..end);
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn punctuation_and_return_also_trigger_replacements(cx: &mut TestAppContext) {
+    let (window, view) = open_replacement_field(cx, true);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let input = view.read(cx).0.clone();
+        type_keys(window, "zqk.\nzqk\nxzqk zqkx ", cx);
+        assert_eq!(
+            input.read(cx).text(),
+            "Zebra quick!.\nZebra quick!\nxzqk zqkx "
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn single_line_fields_also_trigger_replacements(cx: &mut TestAppContext) {
+    let (window, view) = open_replacement_field(cx, false);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let input = view.read(cx).0.clone();
+        type_keys(window, "zqk,", cx);
+        assert_eq!(input.read(cx).text(), "Zebra quick!,");
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn undo_after_a_text_replacement_brings_back_the_typed_word(cx: &mut TestAppContext) {
+    let (window, view) = open_replacement_field(cx, true);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let input = view.read(cx).0.clone();
+        type_keys(window, "zqk ", cx);
+        assert_eq!(input.read(cx).text(), "Zebra quick! ");
+        window.press(&command_keys("cmd-z"), cx);
+        assert_eq!(input.read(cx).text(), "zqk ");
+        assert_eq!(input.read(cx).selected_range(), 4..4);
+        window.press(&command_keys("cmd-shift-z"), cx);
+        assert_eq!(input.read(cx).text(), "Zebra quick! ");
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn pasting_after_a_shortcut_does_not_replace_it(cx: &mut TestAppContext) {
+    let (window, view) = open_replacement_field(cx, true);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let input = view.read(cx).0.clone();
+        type_keys(window, "zqk", cx);
+        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(" ".to_owned()));
+        window.press(&command_keys("cmd-v"), cx);
+        assert_eq!(input.read(cx).text(), "zqk ");
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn return_that_sends_finishes_the_word_first(cx: &mut TestAppContext) {
+    let (window, view) = open_replacement_field(cx, true);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let input = view.read(cx).0.clone();
+        type_keys(window, "say zqk", cx);
+        input.update(cx, |field, cx| field.finish_word_at_caret(cx));
+        assert_eq!(input.read(cx).text(), "say Zebra quick!");
+        let end = input.read(cx).text().len();
+        assert_eq!(input.read(cx).selected_range(), end..end);
+        window.press(&command_keys("cmd-z"), cx);
+        assert_eq!(input.read(cx).text(), "say zqk");
+        // With text selected, Return leaves it alone.
+        window.press(&command_keys("cmd-a"), cx);
+        input.update(cx, |field, cx| field.finish_word_at_caret(cx));
+        assert_eq!(input.read(cx).text(), "say zqk");
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn marks_that_join_words_do_not_trigger_replacements(cx: &mut TestAppContext) {
+    let (window, view) = open_replacement_field(cx, true);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let input = view.read(cx).0.clone();
+        type_keys(window, "zqk's zqk-x :zqk: @zqk/", cx);
+        assert_eq!(input.read(cx).text(), "zqk's zqk-x :zqk: @zqk/");
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_replacement_in_a_single_line_field_stays_on_one_line(cx: &mut TestAppContext) {
+    let (window, view) = open_replacement_field(cx, false);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let input = view.read(cx).0.clone();
+        type_keys(window, "nlq ", cx);
+        assert_eq!(input.read(cx).text(), "first second ");
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn typing_after_a_replacement_is_its_own_undo_step(cx: &mut TestAppContext) {
+    let (window, view) = open_replacement_field(cx, true);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let input = view.read(cx).0.clone();
+        type_keys(window, "zqk ", cx);
+        window.press("shift-left", cx);
+        type_keys(window, "x", cx);
+        assert_eq!(input.read(cx).text(), "Zebra quick!x");
+        window.press(&command_keys("cmd-z"), cx);
+        assert_eq!(input.read(cx).text(), "Zebra quick! ");
+        window.press(&command_keys("cmd-z"), cx);
+        assert_eq!(input.read(cx).text(), "zqk ");
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn input_method_text_never_triggers_a_replacement(cx: &mut TestAppContext) {
+    use gpui_kit::EntityInputHandler;
+    let (window, view) = open_replacement_field(cx, true);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let input = view.read(cx).0.clone();
+        type_keys(window, "zqk", cx);
+        // An input method composes a full-width space, then commits it.
+        input.update(cx, |field, cx| {
+            field.replace_and_mark_text_in_range(None, "\u{3000}", None, window, cx);
+            field.replace_text_in_range(None, "\u{3000}", window, cx);
+        });
+        assert_eq!(input.read(cx).text(), "zqk\u{3000}");
+    })
+    .unwrap();
+}
+
 struct SelectableTextFixture(
     Entity<super::selectable_text::SelectableText>,
     gpui_kit::FocusHandle,
