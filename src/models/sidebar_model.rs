@@ -266,6 +266,24 @@ impl SidebarModel {
         })
     }
 
+    /// Channel names (lowercase) that need their team shown to tell rows
+    /// apart while `current` is open. In Recent, across the Starred section
+    /// and the rest together, as one list. In Grouped, a starred channel has
+    /// left its team's header, so a name clashes with any channel in the
+    /// person's list.
+    pub fn ambiguous_labels(&self, current: &Route) -> std::collections::HashSet<String> {
+        use super::recent_sidebar::ambiguous_channel_labels;
+        match self.mode {
+            super::settings_model::SidebarMode::Recent => ambiguous_channel_labels(
+                self.visible_starred_rows(current)
+                    .chain(self.visible_recent_rows(current)),
+            ),
+            super::settings_model::SidebarMode::Grouped => {
+                ambiguous_channel_labels(&self.recent_rows)
+            }
+        }
+    }
+
     /// Grouped mode's listing while `current` is open. Conversations come
     /// first whatever the saved section order, as on screen.
     /// Starred conversations (KB-S2) are listed in the Starred section
@@ -286,7 +304,12 @@ impl SidebarModel {
                     .collect::<Vec<_>>();
                 (section, rows)
             })
-            .filter(|(section, rows)| keep(section, rows));
+            // Not an empty header because every direct message is starred.
+            .filter(|(section, rows)| {
+                keep(section, rows)
+                    && (!rows.is_empty()
+                        || !section.rows.iter().any(|row| self.is_starred(&row.route)))
+            });
         let teams = self
             .sections
             .iter()

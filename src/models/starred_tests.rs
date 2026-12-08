@@ -279,6 +279,70 @@ fn grouped_mode_lists_starred_first_and_keeps_every_team_header() {
 }
 
 #[test]
+fn grouped_mode_drops_the_conversations_header_when_every_direct_message_is_starred() {
+    let mut models = models();
+    models.set_sidebar_mode(SidebarMode::Grouped);
+    for id in ["dm_sam", "dm_lee"] {
+        let route = route(&models, id);
+        models.toggle_star(&route);
+    }
+    let current = models.navigation.current.clone();
+    assert!(
+        models
+            .sidebar
+            .grouped_listing(&current)
+            .conversations
+            .is_none()
+    );
+    let route = route(&models, "dm_lee");
+    models.toggle_star(&route);
+    let listing = models.sidebar.grouped_listing(&current);
+    let (_, rows) = listing.conversations.as_ref().unwrap();
+    assert_eq!(rows.len(), 1);
+}
+
+#[test]
+fn two_teams_general_channels_keep_their_team_names_when_one_is_starred() {
+    let mut models = models();
+    let named = |id: &str, team: &str, time| ConversationSummary {
+        title: "general".into(),
+        ..channel(id, team, time)
+    };
+    set_inbox(
+        &mut models,
+        vec![
+            named("general_a", "lighthouse", 20),
+            named("general_b", "harbor", 30),
+        ],
+        vec![direct("dm_sam", 50)],
+    );
+    let current = models.navigation.current.clone();
+    // Before any star: both in Recent, told apart.
+    assert!(
+        models
+            .sidebar
+            .ambiguous_labels(&current)
+            .contains("general")
+    );
+    let route = route(&models, "general_a");
+    models.toggle_star(&route);
+    // One in Starred, one in Recent: still told apart in both layouts.
+    for mode in [SidebarMode::Recent, SidebarMode::Grouped] {
+        models.set_sidebar_mode(mode);
+        assert!(
+            models
+                .sidebar
+                .ambiguous_labels(&current)
+                .contains("general"),
+            "{mode:?}"
+        );
+    }
+    // A unique name stays bare.
+    models.set_sidebar_mode(SidebarMode::Recent);
+    assert!(!models.sidebar.ambiguous_labels(&current).contains("dm_sam"));
+}
+
+#[test]
 fn a_conversation_not_in_the_list_cannot_be_starred_but_a_starred_one_can_be_unstarred() {
     let mut models = models();
     // A channel opened only to preview it: not in the person's list.

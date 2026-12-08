@@ -33,7 +33,8 @@ pub(super) fn render<H: SidebarHost>(
         .visible_recent_rows(current)
         .cloned()
         .collect::<Vec<_>>();
-    let ambiguous = ambiguous_channel_labels(&rows);
+    // KB-S2: names are told apart across Starred and Recent together.
+    let ambiguous = sidebar.ambiguous_labels(current);
     let theme = crate::views::current_theme();
     let text_size = typography::sidebar_text_size();
     let window_active = crate::views::window_is_active();
@@ -114,7 +115,7 @@ pub(super) fn render_starred<H: SidebarHost>(
     if rows.is_empty() {
         return None;
     }
-    let ambiguous = ambiguous_channel_labels(&rows);
+    let ambiguous = sidebar.ambiguous_labels(current);
     let look = RowLook::new(sidebar.style, sidebar.width_px);
     let highlighted = sidebar.highlighted_route.as_ref();
     let elements = rows
