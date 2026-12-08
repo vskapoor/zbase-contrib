@@ -9,8 +9,8 @@ use std::{
 };
 
 use rocksdb::{
-    BoundColumnFamily, ColumnFamilyDescriptor, DBWithThreadMode, Direction, IteratorMode,
-    MultiThreaded, Options, WriteBatch,
+    BlockBasedOptions, BoundColumnFamily, Cache, ColumnFamilyDescriptor, DBWithThreadMode,
+    Direction, IteratorMode, MultiThreaded, Options, WriteBatch,
 };
 use serde::{Serialize, de::DeserializeOwned};
 
@@ -55,6 +55,14 @@ const CF_REACTIONS: &str = "reactions";
 const CF_REACTION_OPS: &str = "reaction_ops";
 const CF_TEAMS: &str = "teams";
 const CF_OG: &str = "og";
+
+/// One block cache for all column families: the size RocksDB gives each
+/// family by default.
+const BLOCK_CACHE_BYTES: usize = 32 << 20;
+/// Per-family memtable size before it is flushed to disk.
+const WRITE_BUFFER_BYTES: usize = 8 << 20;
+/// Memtables across all families; past it the largest is flushed early.
+const TOTAL_WRITE_BUFFER_BYTES: usize = 32 << 20;
 
 const META_KEY: &[u8] = b"bootstrap_meta";
 const USER_PROFILE_PREFIX: &str = "user:";
@@ -160,12 +168,27 @@ impl LocalStore {
     pub fn open_at(path: PathBuf) -> io::Result<Self> {
         std::fs::create_dir_all(path.parent().unwrap_or(Path::new(".")))?;
 
-        let mut db_opts = Options::default();
+        // Every column family shares one block cache and one write-buffer
+        // budget. With RocksDB's defaults each family builds its own 32 MB
+        // block cache and 64 MB memtables, so a dozen families could hold
+        // several hundred megabytes for a chat cache this size.
+        let block_cache = Cache::new_lru_cache(BLOCK_CACHE_BYTES);
+        let family_opts = || {
+            let mut table = BlockBasedOptions::default();
+            table.set_block_cache(&block_cache);
+            let mut opts = Options::default();
+            opts.set_block_based_table_factory(&table);
+            opts.set_write_buffer_size(WRITE_BUFFER_BYTES);
+            opts
+        };
+
+        let mut db_opts = family_opts();
         db_opts.create_if_missing(true);
         db_opts.create_missing_column_families(true);
         // Keep RocksDB fd usage bounded under heavy background activity.
         db_opts.set_max_open_files(256);
         db_opts.set_max_background_jobs(2);
+        db_opts.set_db_write_buffer_size(TOTAL_WRITE_BUFFER_BYTES);
 
         let mut cf_names = [
             CF_META,
@@ -201,7 +224,7 @@ impl LocalStore {
         let open_with_names = |names: &[String]| {
             let descriptors = names
                 .iter()
-                .map(|name| ColumnFamilyDescriptor::new(name.clone(), Options::default()))
+                .map(|name| ColumnFamilyDescriptor::new(name.clone(), family_opts()))
                 .collect::<Vec<_>>();
             DBWithThreadMode::<MultiThreaded>::open_cf_descriptors(&db_opts, &path, descriptors)
         };

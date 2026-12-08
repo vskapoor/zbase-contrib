@@ -632,22 +632,26 @@ fn render_link_previews(
                                 .h(px(media_height))
                                 .object_fit(ObjectFit::Contain)
                         } else {
-                            img(crate::views::link_preview_image_source(&media_source))
-                                .id(image_element_id.clone())
-                                .w(px(media_width))
-                                .h(px(media_height))
-                                .object_fit(ObjectFit::Contain)
-                                .with_fallback({
-                                    let site =
-                                        preview.site.clone().unwrap_or_else(|| "media".to_string());
-                                    move || {
-                                        div()
-                                            .text_size(typography::caption())
-                                            .text_color(rgb(text_secondary()))
-                                            .child(site.clone())
-                                            .into_any_element()
-                                    }
-                                })
+                            img(crate::views::link_preview_display_source(
+                                &media_source,
+                                media_width,
+                                media_height,
+                            ))
+                            .id(image_element_id.clone())
+                            .w(px(media_width))
+                            .h(px(media_height))
+                            .object_fit(ObjectFit::Contain)
+                            .with_fallback({
+                                let site =
+                                    preview.site.clone().unwrap_or_else(|| "media".to_string());
+                                move || {
+                                    div()
+                                        .text_size(typography::caption())
+                                        .text_color(rgb(text_secondary()))
+                                        .child(site.clone())
+                                        .into_any_element()
+                                }
+                            })
                         }
                     })
                     .when(preview.is_video, |container| {

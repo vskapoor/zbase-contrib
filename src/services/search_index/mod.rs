@@ -29,6 +29,10 @@ use crate::{
     util::interactive_qos::search_index_commit_interval,
 };
 
+/// Tantivy's minimum writer budget for one thread (its
+/// `MEMORY_BUDGET_NUM_BYTES_MIN`, which the crate does not export).
+const SEARCH_WRITER_MEMORY_BYTES: usize = 15_000_000;
+
 #[derive(Clone, Debug)]
 pub struct SearchDocument {
     pub workspace_id: String,
@@ -156,7 +160,13 @@ impl SearchIndex {
             .reload_policy(ReloadPolicy::OnCommitWithDelay)
             .try_into()
             .map_err(io::Error::other)?;
-        let writer = index.writer(50_000_000).map_err(io::Error::other)?;
+        // One indexing thread at tantivy's minimum budget. Each thread keeps
+        // a segment writer with a ~12 MB baseline from one commit to the next,
+        // and a 50 MB budget meant three of them; chat messages arrive far
+        // slower than one thread indexes.
+        let writer = index
+            .writer_with_num_threads(1, SEARCH_WRITER_MEMORY_BYTES)
+            .map_err(io::Error::other)?;
 
         let (sender, receiver) = mpsc::sync_channel::<IndexCommand>(1024);
         let writer_reader = reader.clone();

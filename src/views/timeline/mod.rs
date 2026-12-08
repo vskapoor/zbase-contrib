@@ -2184,29 +2184,33 @@ impl TimelineList {
                                             .min_h(px(16.))
                                             .into_any_element()
                                     } else if let Some(media_source) = media_source {
-                                        img(crate::views::link_preview_image_source(&media_source))
-                                            .id(image_element_id.clone())
-                                            .w(px(media_width))
-                                            .h(px(media_height))
-                                            .rounded_md()
-                                            .object_fit(ObjectFit::Contain)
-                                            .flex_shrink_0()
-                                            .min_w(px(16.))
-                                            .min_h(px(16.))
-                                            .with_fallback({
-                                                let site = preview
-                                                    .site
-                                                    .clone()
-                                                    .unwrap_or_else(|| "media".to_string());
-                                                move || {
-                                                    div()
-                                                        .text_size(typography::caption())
-                                                        .text_color(rgb(text_secondary()))
-                                                        .child(site.clone())
-                                                        .into_any_element()
-                                                }
-                                            })
-                                            .into_any_element()
+                                        img(crate::views::link_preview_display_source(
+                                            &media_source,
+                                            media_width,
+                                            media_height,
+                                        ))
+                                        .id(image_element_id.clone())
+                                        .w(px(media_width))
+                                        .h(px(media_height))
+                                        .rounded_md()
+                                        .object_fit(ObjectFit::Contain)
+                                        .flex_shrink_0()
+                                        .min_w(px(16.))
+                                        .min_h(px(16.))
+                                        .with_fallback({
+                                            let site = preview
+                                                .site
+                                                .clone()
+                                                .unwrap_or_else(|| "media".to_string());
+                                            move || {
+                                                div()
+                                                    .text_size(typography::caption())
+                                                    .text_color(rgb(text_secondary()))
+                                                    .child(site.clone())
+                                                    .into_any_element()
+                                            }
+                                        })
+                                        .into_any_element()
                                     } else {
                                         div()
                                             .w(px(media_width))
