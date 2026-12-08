@@ -4,6 +4,7 @@ mod catch_up;
 pub(crate) mod downloads;
 mod files;
 mod team_details;
+mod unread_jump;
 mod update_notes;
 mod updates;
 use super::pane_width::{PaneStep, PaneWidthChoice};
@@ -369,6 +370,8 @@ pub struct AppWindow {
     /// Set by navigate_to_message to prevent background timeline loads from overriding
     /// the jump-to-message scroll position. Cleared once the list has been laid out.
     jump_to_message_active: bool,
+    /// KB-S6: the conversation the last unread jump went to.
+    unread_jump: Option<unread_jump::UnreadJumpLanding>,
     last_thread_reply_count: usize,
     pending_thread_scroll_to_bottom: bool,
     /// A jump landed on a reply kept out of the conversation: open its thread
@@ -1115,6 +1118,7 @@ impl AppWindow {
             suppress_next_timeline_bottom_snap: false,
             suppress_next_timeline_unseen_increment: false,
             jump_to_message_active: false,
+            unread_jump: None,
             last_thread_reply_count,
             pending_thread_scroll_to_bottom: false,
             pending_open_thread: None,
@@ -5557,6 +5561,11 @@ impl AppWindow {
         {
             self.jump_to_message_active = false;
         }
+        // KB-S6: after any snap to the newest message and after the flag above
+        // is cleared, so a jump's landing wins and holds through the next load.
+        if timeline_rows_changed {
+            self.land_on_first_unread();
+        }
 
         // Message loads and conversation switches should not wait for the periodic gate.
         self.github_pr_last_poll = None;
@@ -5954,6 +5963,23 @@ impl AppWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.navigate_to_marking_read(route, true, window, cx);
+    }
+
+    /// `mark_read` false (KB-S6's jump keys) opens a conversation without
+    /// marking it read on arrival: it is then marked read only by the usual
+    /// rule, once the person stays on it.
+    fn navigate_to_marking_read(
+        &mut self,
+        route: Route,
+        mark_read: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if mark_read {
+            // Any other way of moving ends the last jump's landing and hold.
+            self.unread_jump = None;
+        }
         // Settings live in their own window; the route only survives as a way to
         // ask for it (sidebar profile, toasts, command palette, activity items).
         if route == Route::Preferences {
@@ -5987,11 +6013,16 @@ impl AppWindow {
         }
         self.dispatch_ui_action(UiAction::Navigate(route.clone()));
         if let Some(conversation_id) = conversation_id_from_navigated_route(&route) {
-            self.dispatch_ui_action(UiAction::MarkConversationRead {
-                conversation_id,
-                message_id: None,
-                arrival: true,
-            });
+            if mark_read {
+                self.dispatch_ui_action(UiAction::MarkConversationRead {
+                    conversation_id,
+                    message_id: None,
+                    arrival: true,
+                });
+            } else {
+                // Catch me up still learns where the person left off.
+                self.dispatch_ui_action(UiAction::CatchUpArrival { conversation_id });
+            }
         }
         self.reset_timeline_scroll_state();
         self.reset_thread_scroll_state();
@@ -7000,6 +7031,10 @@ impl AppWindow {
     fn request_mark_conversation_read_if_needed(&mut self) -> bool {
         let arrival = false;
         if !self.window_is_focused {
+            return false;
+        }
+        // KB-S6: never read just by passing over it with the jump keys.
+        if self.unread_jump_holds_mark_read() {
             return false;
         }
         let has_visible_message_rows = self
@@ -10319,6 +10354,18 @@ impl AppWindow {
             "thread" => self.toggle_pane(RightPaneMode::Thread, window, cx),
             "call" => self.start_or_open_call(window, cx),
             "mark-all-read" => self.mark_all_conversations_read(window, cx),
+            "next-unread" => {
+                self.jump_to_unread(crate::models::sidebar_model::UnreadJump::Next, window, cx);
+                self.refresh(cx);
+            }
+            "previous-unread" => {
+                self.jump_to_unread(
+                    crate::models::sidebar_model::UnreadJump::Previous,
+                    window,
+                    cx,
+                );
+                self.refresh(cx);
+            }
             // Checks the setting again: the palette may have been open when
             // the feature was turned off.
             "catch-up" => self.catch_me_up(cx),
@@ -11496,6 +11543,8 @@ impl Render for AppWindow {
                     .on_action(cx.listener(Self::select_next_action))
                     .on_action(cx.listener(Self::select_sidebar_previous_action))
                     .on_action(cx.listener(Self::select_sidebar_next_action))
+                    .on_action(cx.listener(Self::jump_to_next_unread_action))
+                    .on_action(cx.listener(Self::jump_to_previous_unread_action))
                     .on_action(cx.listener(Self::activate_sidebar_selection_action))
                     .on_action(cx.listener(Self::toggle_quick_switcher_action))
                     .on_action(cx.listener(Self::open_new_chat_action))

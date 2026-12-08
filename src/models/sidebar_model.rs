@@ -111,6 +111,44 @@ pub fn row_notifications(
     }
 }
 
+/// KB-S6: which way the unread jump keys move through the conversation list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnreadJump {
+    /// Option-Shift-Down: the next unread conversation below.
+    Next,
+    /// Option-Shift-Up: the previous unread conversation above.
+    Previous,
+}
+
+/// KB-S6: the next (or previous) unread conversation in `rows` (the list as
+/// on screen, top to bottom) from `current`, going round past either end.
+/// "Unread" is the list's own badge or dot ([`SidebarRow::is_unread`]), so a
+/// muted conversation is skipped unless it mentions the person or is a direct
+/// message. The open conversation is never the answer, and with no other
+/// unread conversation there is none. When `current` is not in the list (a
+/// page like Activity), Next starts from the top and Previous from the bottom.
+pub fn unread_jump_target(
+    rows: &[&SidebarRow],
+    current: &Route,
+    jump: UnreadJump,
+) -> Option<Route> {
+    let len = rows.len();
+    let start = rows.iter().position(|row| &row.route == current);
+    let order: Vec<usize> = match (start, jump) {
+        (Some(index), UnreadJump::Next) => (1..=len).map(|step| (index + step) % len).collect(),
+        (Some(index), UnreadJump::Previous) => {
+            (1..=len).map(|step| (index + len - step) % len).collect()
+        }
+        (None, UnreadJump::Next) => (0..len).collect(),
+        (None, UnreadJump::Previous) => (0..len).rev().collect(),
+    };
+    order
+        .into_iter()
+        .map(|index| rows[index])
+        .find(|row| row.is_unread() && &row.route != current)
+        .map(|row| row.route.clone())
+}
+
 /// Separate from conversation-route keys: complex teams use this image in group headers.
 pub fn team_avatar_key(team_id: &str) -> String {
     format!("sidebar-team:{team_id}")
@@ -224,6 +262,37 @@ impl SidebarModel {
             .teams_items()
             .position(|item| matches!(item, TeamsItem::Row(_, row) if &row.route == route))
             .map(GroupedPosition::Teams)
+    }
+
+    /// Every conversation row listed while `current` is open, top to bottom,
+    /// in the layout on screen (Recent or Grouped).
+    pub fn listed_rows<'a>(&'a self, current: &'a Route) -> Vec<&'a SidebarRow> {
+        match self.mode {
+            super::settings_model::SidebarMode::Recent => self
+                .visible_recent_rows(current)
+                .map(|recent| &recent.row)
+                .collect(),
+            super::settings_model::SidebarMode::Grouped => {
+                let listing = self.grouped_listing(current);
+                listing
+                    .conversations
+                    .iter()
+                    .flat_map(|(_, rows)| rows.iter().copied())
+                    .chain(
+                        listing
+                            .teams
+                            .iter()
+                            .flat_map(|(_, rows)| rows.iter().copied()),
+                    )
+                    .collect()
+            }
+        }
+    }
+
+    /// KB-S6: where the unread jump keys (Option-Shift-Down and Up) go from
+    /// `current`. See [`unread_jump_target`].
+    pub fn unread_jump_target(&self, current: &Route, jump: UnreadJump) -> Option<Route> {
+        unread_jump_target(&self.listed_rows(current), current, jump)
     }
 
     /// Recent mode's rows while `current` is open, after the text filter and
@@ -868,5 +937,193 @@ mod tests {
             grouped_labels(&models.sidebar, &elsewhere)[..2],
             ["alice", "bob"]
         );
+    }
+
+    // KB-S6: the unread jump keys.
+
+    fn muted(mut row: SidebarRow) -> SidebarRow {
+        row.muted = true;
+        row
+    }
+
+    fn mentioned(mut row: SidebarRow) -> SidebarRow {
+        row.mention_count = 1;
+        row
+    }
+
+    /// Grouped: Conversations alice (unread), bob (read), carol (a muted
+    /// direct message, unread). alpha, collapsed: a1 read, a2 unread, a3
+    /// muted with plain unread, a4 muted with a mention. beta: b1 read, b2
+    /// unread. Unread in screen order: alice, carol, a2, a4, b2. Recent,
+    /// newest first: b2, a1, alice, a3, carol, bob, a4, b1, a2.
+    fn jump_sidebar(mode: SidebarMode) -> SidebarModel {
+        let mut sidebar = grouped_sidebar();
+        sidebar.mode = mode;
+        sidebar.sections[0].rows = vec![dm("alice"), read(dm("bob")), muted(dm("carol"))];
+        sidebar.sections[1].rows = vec![
+            read(row("a1", Some("alpha"))),
+            row("a2", Some("alpha")),
+            muted(row("a3", Some("alpha"))),
+            mentioned(muted(row("a4", Some("alpha")))),
+        ];
+        sidebar.sections[1].collapsed = true;
+        sidebar.sections[2].rows = vec![read(row("b1", Some("beta"))), row("b2", Some("beta"))];
+        sidebar.recent_rows = [
+            row("b2", Some("beta")),
+            read(row("a1", Some("alpha"))),
+            dm("alice"),
+            muted(row("a3", Some("alpha"))),
+            muted(dm("carol")),
+            read(dm("bob")),
+            mentioned(muted(row("a4", Some("alpha")))),
+            read(row("b1", Some("beta"))),
+            row("a2", Some("alpha")),
+        ]
+        .map(recent)
+        .to_vec();
+        sidebar
+    }
+
+    /// Where each press goes, starting from `from`, `presses` times.
+    fn jumps(sidebar: &SidebarModel, from: Route, jump: UnreadJump, presses: usize) -> Vec<String> {
+        let mut current = from;
+        let mut seen = Vec::new();
+        for _ in 0..presses {
+            let Some(next) = sidebar.unread_jump_target(&current, jump) else {
+                break;
+            };
+            seen.push(
+                sidebar
+                    .recent_rows
+                    .iter()
+                    .find(|recent| recent.row.route == next)
+                    .map(|recent| recent.row.label.clone())
+                    .expect("a listed conversation"),
+            );
+            current = next;
+        }
+        seen
+    }
+
+    #[test]
+    fn next_unread_walks_down_the_grouped_list_and_goes_round() {
+        let sidebar = jump_sidebar(SidebarMode::Grouped);
+        let alice = route_of(&sidebar, "alice");
+        assert_eq!(
+            jumps(&sidebar, alice, UnreadJump::Next, 5),
+            ["carol", "a2", "a4", "b2", "alice"]
+        );
+    }
+
+    #[test]
+    fn previous_unread_walks_up_the_grouped_list_and_goes_round() {
+        let sidebar = jump_sidebar(SidebarMode::Grouped);
+        let alice = route_of(&sidebar, "alice");
+        assert_eq!(
+            jumps(&sidebar, alice, UnreadJump::Previous, 5),
+            ["b2", "a4", "a2", "carol", "alice"]
+        );
+    }
+
+    #[test]
+    fn the_jump_follows_the_recent_order_when_the_list_is_by_recent() {
+        let sidebar = jump_sidebar(SidebarMode::Recent);
+        let b2 = route_of(&sidebar, "b2");
+        assert_eq!(
+            jumps(&sidebar, b2.clone(), UnreadJump::Next, 5),
+            ["alice", "carol", "a4", "a2", "b2"]
+        );
+        assert_eq!(jumps(&sidebar, b2, UnreadJump::Previous, 2), ["a2", "a4"]);
+    }
+
+    #[test]
+    fn from_a_read_conversation_the_jump_goes_to_the_nearest_unread_either_way() {
+        let sidebar = jump_sidebar(SidebarMode::Grouped);
+        let bob = route_of(&sidebar, "bob");
+        assert_eq!(jumps(&sidebar, bob.clone(), UnreadJump::Next, 1), ["carol"]);
+        assert_eq!(jumps(&sidebar, bob, UnreadJump::Previous, 1), ["alice"]);
+    }
+
+    #[test]
+    fn from_a_page_outside_the_list_next_starts_at_the_top_and_previous_at_the_bottom() {
+        for mode in [SidebarMode::Grouped, SidebarMode::Recent] {
+            let sidebar = jump_sidebar(mode);
+            let top = sidebar.unread_jump_target(&elsewhere(), UnreadJump::Next);
+            let bottom = sidebar.unread_jump_target(&elsewhere(), UnreadJump::Previous);
+            let (first, last) = match mode {
+                SidebarMode::Grouped => ("alice", "b2"),
+                SidebarMode::Recent => ("b2", "a2"),
+            };
+            assert_eq!(top, Some(route_of(&sidebar, first)), "{mode:?}");
+            assert_eq!(bottom, Some(route_of(&sidebar, last)), "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn a_muted_conversation_is_skipped_unless_it_mentions_you_or_is_a_direct_message() {
+        for mode in [SidebarMode::Grouped, SidebarMode::Recent] {
+            let sidebar = jump_sidebar(mode);
+            let a1 = route_of(&sidebar, "a1");
+            let all = jumps(&sidebar, a1.clone(), UnreadJump::Next, 10);
+            assert!(!all.contains(&"a3".to_string()), "{mode:?}: {all:?}");
+            assert!(all.contains(&"a4".to_string()), "{mode:?}: {all:?}");
+            assert!(all.contains(&"carol".to_string()), "{mode:?}: {all:?}");
+            let back = jumps(&sidebar, a1, UnreadJump::Previous, 10);
+            assert!(!back.contains(&"a3".to_string()), "{mode:?}: {back:?}");
+        }
+    }
+
+    #[test]
+    fn with_no_unread_conversation_the_keys_do_nothing() {
+        for mode in [SidebarMode::Grouped, SidebarMode::Recent] {
+            let mut sidebar = jump_sidebar(mode);
+            for section in &mut sidebar.sections {
+                for row in &mut section.rows {
+                    row.unread_count = 0;
+                    row.mention_count = 0;
+                }
+            }
+            for recent in &mut sidebar.recent_rows {
+                recent.row.unread_count = 0;
+                recent.row.mention_count = 0;
+            }
+            let alice = route_of(&sidebar, "alice");
+            for from in [alice, elsewhere()] {
+                for jump in [UnreadJump::Next, UnreadJump::Previous] {
+                    assert_eq!(sidebar.unread_jump_target(&from, jump), None, "{mode:?}");
+                }
+            }
+        }
+        // An empty list is no different.
+        assert_eq!(
+            unread_jump_target(&[], &elsewhere(), UnreadJump::Next),
+            None
+        );
+    }
+
+    #[test]
+    fn the_open_conversation_alone_unread_is_no_target() {
+        let only = dm("alice");
+        let rows = [&only];
+        for jump in [UnreadJump::Next, UnreadJump::Previous] {
+            assert_eq!(unread_jump_target(&rows, &only.route, jump), None);
+        }
+        // From elsewhere it is the one place to go.
+        assert_eq!(
+            unread_jump_target(&rows, &elsewhere(), UnreadJump::Next),
+            Some(only.route.clone())
+        );
+    }
+
+    #[test]
+    fn the_jump_reaches_unread_conversations_with_show_unread_only_on() {
+        for mode in [SidebarMode::Grouped, SidebarMode::Recent] {
+            let mut sidebar = jump_sidebar(mode);
+            sidebar.unread_only = true;
+            let alice = route_of(&sidebar, "alice");
+            let mut all = jumps(&sidebar, alice, UnreadJump::Next, 5);
+            all.sort();
+            assert_eq!(all, ["a2", "a4", "alice", "b2", "carol"], "{mode:?}");
+        }
     }
 }

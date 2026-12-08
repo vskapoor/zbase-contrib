@@ -153,6 +153,19 @@ pub fn settle_kept_out_replies(rows: &mut Vec<TimelineRow>, kept_out_rows: &[Tim
     }
 }
 
+/// KB-S6: where the unread jump keys land in a conversation: the "New
+/// messages" line's row and the first unread message after it. `None` while
+/// the rows show no unread message.
+pub fn first_unread_landing(rows: &[TimelineRow]) -> Option<(usize, MessageId)> {
+    let divider = rows
+        .iter()
+        .position(|row| matches!(row, TimelineRow::UnreadDivider(_)))?;
+    rows[divider + 1..].iter().find_map(|row| match row {
+        TimelineRow::Message(message) => Some((divider, message.message.id.clone())),
+        _ => None,
+    })
+}
+
 /// The loaded replies to one thread root: distinct repliers in the order they
 /// first replied (at most [`ThreadSummary::MAX_REPLIERS`]) and the newest reply's time.
 #[derive(Clone, Debug, Default)]
@@ -425,6 +438,32 @@ mod thread_summary_tests {
         ];
         settle_kept_out_replies(&mut rows, &[row("2", "theo", Some("1"), 200)]);
         assert!(matches!(rows[1], TimelineRow::UnreadDivider(_)));
+    }
+
+    #[test]
+    fn the_jump_lands_on_the_new_messages_line_and_its_first_message() {
+        let rows = vec![
+            TimelineRow::DateDivider("Today".into()),
+            row("1", "maya", None, 100),
+            TimelineRow::UnreadDivider("New messages".into()),
+            TimelineRow::DateDivider("Today".into()),
+            row("3", "jun", None, 300),
+            row("4", "theo", None, 400),
+        ];
+        assert_eq!(first_unread_landing(&rows), Some((2, MessageId::new("3"))));
+    }
+
+    #[test]
+    fn with_no_new_messages_line_the_jump_has_nowhere_to_land() {
+        let rows = vec![row("1", "maya", None, 100), row("2", "jun", None, 200)];
+        assert_eq!(first_unread_landing(&rows), None);
+        assert_eq!(first_unread_landing(&[]), None);
+        // A line with no message after it is no landing either.
+        let trailing = vec![
+            row("1", "maya", None, 100),
+            TimelineRow::UnreadDivider("New messages".into()),
+        ];
+        assert_eq!(first_unread_landing(&trailing), None);
     }
 
     #[test]
