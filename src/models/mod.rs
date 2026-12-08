@@ -23,6 +23,7 @@ pub mod settings_model;
 pub mod sidebar_model;
 pub mod sidebar_preview;
 pub mod thread_pane_model;
+pub mod threads_inbox;
 pub mod timeline_model;
 pub mod workspace_model;
 
