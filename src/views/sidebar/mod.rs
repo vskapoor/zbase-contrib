@@ -511,7 +511,11 @@ impl ToolbarButton {
             })
             .child(
                 svg()
-                    .path(icon)
+                    .path(if on {
+                        crate::views::selected_icon(icon)
+                    } else {
+                        icon
+                    })
                     .size(px(TOOLBAR_ICON_PX))
                     .flex_shrink_0()
                     .text_color(icon_color),
@@ -845,7 +849,11 @@ impl Sidebar {
                     .flex()
                     .justify_center()
                     .child(icon_asset(
-                        crate::views::threads::THREAD_ICON,
+                        if selected {
+                            crate::views::selected_icon(crate::views::threads::THREAD_ICON)
+                        } else {
+                            crate::views::threads::THREAD_ICON
+                        },
                         16.,
                         hsla_to_rgb(colors.surface.blend(colors.secondary)),
                     )),

@@ -1165,6 +1165,23 @@ pub(crate) fn icon_asset(path: &'static str, size: f32, color: u32) -> AnyElemen
         .into_any_element()
 }
 
+/// The filled twin of an icon, for a selected or active state; the icon itself
+/// when it has none. Icons are Phosphor Regular; twins are Phosphor Fill.
+pub(crate) fn selected_icon(path: &'static str) -> &'static str {
+    match path {
+        "assets/icons/search.svg" => "assets/icons/search-fill.svg",
+        "assets/icons/members.svg" => "assets/icons/members-fill.svg",
+        "assets/icons/files.svg" => "assets/icons/files-fill.svg",
+        "assets/icons/info.svg" => "assets/icons/info-fill.svg",
+        "assets/icons/catch-up.svg" => "assets/icons/catch-up-fill.svg",
+        "assets/icons/message-dot.svg" => "assets/icons/message-dot-fill.svg",
+        "assets/icons/arrow-down-up.svg" => "assets/icons/arrow-down-up-fill.svg",
+        "assets/icons/arrow-down-circle.svg" => "assets/icons/arrow-down-circle-fill.svg",
+        "assets/icons/thread.svg" => "assets/icons/thread-fill.svg",
+        other => other,
+    }
+}
+
 pub fn dm_icon(color: u32) -> AnyElement {
     icon_asset("assets/icons/dm.svg", 18., color)
 }
@@ -1903,6 +1920,52 @@ mod upload_label_tests {
     #[test]
     fn unknown_total_still_says_uploading() {
         assert_eq!(upload_status_label(10, 0), "Uploading…");
+    }
+}
+
+#[cfg(test)]
+mod icon_set_tests {
+    use super::selected_icon;
+    use crate::app::assets::KbuiAssets;
+    use gpui_kit::AssetSource;
+
+    const TWINNED: [&str; 9] = [
+        "assets/icons/search.svg",
+        "assets/icons/members.svg",
+        "assets/icons/files.svg",
+        "assets/icons/info.svg",
+        "assets/icons/catch-up.svg",
+        "assets/icons/message-dot.svg",
+        "assets/icons/arrow-down-up.svg",
+        "assets/icons/arrow-down-circle.svg",
+        "assets/icons/thread.svg",
+    ];
+
+    fn bundled(path: &str) -> bool {
+        matches!(KbuiAssets.load(path), Ok(Some(_)))
+    }
+
+    #[test]
+    fn every_selected_twin_is_bundled_and_distinct() {
+        for icon in TWINNED {
+            let twin = selected_icon(icon);
+            assert_ne!(twin, icon, "{icon} has no filled twin");
+            assert!(bundled(icon), "{icon} is not bundled");
+            assert!(bundled(twin), "{twin} is not bundled");
+        }
+    }
+
+    #[test]
+    fn icons_without_a_twin_stay_as_they_are() {
+        assert_eq!(
+            selected_icon("assets/icons/plus.svg"),
+            "assets/icons/plus.svg"
+        );
+    }
+
+    #[test]
+    fn the_icon_licence_ships_with_the_icons() {
+        assert!(bundled("assets/icons/LICENSE.phosphor"));
     }
 }
 

@@ -764,7 +764,15 @@ impl ConversationHeader {
                 Some(pane) => this.toggle_pane(pane.clone(), window, cx),
                 None => this.toggle_find_in_chat(window, cx),
             }))
-            .child(icon_asset(icon, 16., color))
+            .child(icon_asset(
+                if active {
+                    crate::views::selected_icon(icon)
+                } else {
+                    icon
+                },
+                16.,
+                color,
+            ))
             .when_some(count, |button, count| {
                 button.child(
                     div()
