@@ -36,6 +36,7 @@ pub mod timeline;
 pub mod tooltip;
 pub mod truncated_line;
 pub mod typography;
+pub mod video_preview_cache;
 
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
