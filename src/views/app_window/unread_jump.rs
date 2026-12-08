@@ -149,8 +149,15 @@ impl AppWindow {
     /// once the person has moved somewhere else.
     pub(super) fn observe_unread_jump(&mut self) {
         // The conversation counts as seen only in the focused window with
-        // nothing covering it (quick switcher, command palette, image...).
-        let seeing = self.window_is_focused && !self.timeline_interactions_blocked_by_overlay();
+        // nothing covering it (quick switcher, command palette, image, the
+        // New Chat dialog, any other dialog). Checked on every poll (about
+        // five times a second), on focus changes and on model syncs, so a
+        // break shorter than one poll can go unnoticed.
+        let overlay = &self.models.overlay;
+        let covered = self.timeline_interactions_blocked_by_overlay()
+            || overlay.new_chat_open
+            || overlay.active_modal.is_some();
+        let seeing = self.window_is_focused && !covered;
         let Some(jump) = self.unread_jump.as_mut() else {
             return;
         };
