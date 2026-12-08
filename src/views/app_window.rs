@@ -2115,12 +2115,13 @@ impl AppWindow {
     /// out of view. Runs on every backend poll, so scrolling is picked up
     /// within one poll interval.
     fn sync_video_previews_on_screen(&mut self, cx: &mut Context<Self>) {
-        // While the timeline is between layouts nothing is known to be on
-        // screen; keep the last answer rather than let shown previews go.
-        let Some(wanted) = self.video_previews_on_screen() else {
-            return;
-        };
-        let keys = wanted.iter().map(|(key, _)| key.clone()).collect();
+        let (wanted, timeline_known) = self.video_previews_on_screen();
+        let mut keys: HashSet<String> = wanted.iter().map(|(key, _)| key.clone()).collect();
+        if !timeline_known {
+            // The timeline is between layouts, so what it shows is unknown:
+            // keep what was on screen rather than let shown previews go.
+            keys.extend(self.video_render_cache.on_screen().iter().cloned());
+        }
         let released = self.video_render_cache.set_on_screen(keys);
         release_video_previews(released, cx);
         for (cache_key, video_url) in wanted {
@@ -2157,11 +2158,12 @@ impl AppWindow {
 
     /// Video previews (cache key, URL) on screen now: the timeline rows in its
     /// viewport plus a small margin, the thread panel's visible replies, or the
-    /// leading search results while search is showing. `None` while the
-    /// conversation's timeline has rows it has not laid out yet, so what is on
-    /// screen is unknown.
-    fn video_previews_on_screen(&self) -> Option<Vec<(String, String)>> {
+    /// leading search results while search is showing. The flag is false
+    /// while the conversation's timeline has rows it has not laid out yet, so
+    /// which of its previews are on screen is unknown.
+    fn video_previews_on_screen(&self) -> (Vec<(String, String)>, bool) {
         let mut previews: Vec<LinkPreview> = Vec::new();
+        let mut timeline_known = true;
         let route = &self.models.navigation.current;
         if matches!(route, Route::Search { .. }) {
             previews.extend(
@@ -2184,11 +2186,12 @@ impl AppWindow {
             if !rows.is_empty()
                 && (visible.is_empty() || self.timeline_list_state.item_count() != rows.len())
             {
-                return None;
-            }
-            for row in &rows[visible] {
-                if let crate::models::timeline_model::TimelineRow::Message(row) = row {
-                    previews.extend(row.message.link_previews.iter().cloned());
+                timeline_known = false;
+            } else {
+                for row in &rows[visible] {
+                    if let crate::models::timeline_model::TimelineRow::Message(row) = row {
+                        previews.extend(row.message.link_previews.iter().cloned());
+                    }
                 }
             }
         }
@@ -2217,14 +2220,13 @@ impl AppWindow {
             }
         }
         let mut seen = HashSet::new();
-        Some(
-            previews
-                .iter()
-                .filter_map(link_preview_video_url)
-                .map(|url| (video_preview_cache_key(&url), url))
-                .filter(|(key, _)| seen.insert(key.clone()))
-                .collect(),
-        )
+        let wanted = previews
+            .iter()
+            .filter_map(link_preview_video_url)
+            .map(|url| (video_preview_cache_key(&url), url))
+            .filter(|(key, _)| seen.insert(key.clone()))
+            .collect();
+        (wanted, timeline_known)
     }
 
     fn drain_og_fetch_results(&mut self) -> bool {

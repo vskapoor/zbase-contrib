@@ -38,6 +38,11 @@ impl VideoPreviewCache {
         }
     }
 
+    /// Keys on screen as of the last [`Self::set_on_screen`].
+    pub fn on_screen(&self) -> &HashSet<String> {
+        &self.on_screen
+    }
+
     /// Whether a preview on screen should be decoded: not already kept, and
     /// not failed since it came on screen.
     pub fn needs_decode(&self, key: &str) -> bool {
