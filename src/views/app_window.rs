@@ -1235,6 +1235,8 @@ impl AppWindow {
             }),
             cx.observe_window_activation(window, |this, window, cx| {
                 this.window_is_focused = window.is_window_active();
+                // KB-S6: leaving the window breaks a jump's time on screen.
+                this.observe_unread_jump();
                 if this.window_is_focused {
                     // Back with a conversation open is an arrival, whatever the
                     // scroll position; noted before any mark-read moves the marker.
@@ -6273,6 +6275,7 @@ impl AppWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.unread_jump = None;
         self.capture_live_inputs(cx);
         self.models.dismiss_overlays();
         let route_changed = self.models.navigation.current != route;
@@ -6360,6 +6363,7 @@ impl AppWindow {
     }
 
     pub(crate) fn navigate_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.unread_jump = None;
         self.capture_live_inputs(cx);
         if self.models.navigate_back() {
             let route = self.models.navigation.current.clone();
@@ -6376,6 +6380,7 @@ impl AppWindow {
     }
 
     pub(crate) fn navigate_forward(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.unread_jump = None;
         self.capture_live_inputs(cx);
         if self.models.navigate_forward() {
             let route = self.models.navigation.current.clone();
@@ -7030,11 +7035,12 @@ impl AppWindow {
     /// point is set on navigation and on focus, before this runs).
     fn request_mark_conversation_read_if_needed(&mut self) -> bool {
         let arrival = false;
-        if !self.window_is_focused {
+        // KB-S6: never read just by passing over it with the jump keys.
+        // First, so the jump sees every poll, focused or not.
+        if self.unread_jump_holds_mark_read() {
             return false;
         }
-        // KB-S6: never read just by passing over it with the jump keys.
-        if self.unread_jump_holds_mark_read() {
+        if !self.window_is_focused {
             return false;
         }
         let has_visible_message_rows = self

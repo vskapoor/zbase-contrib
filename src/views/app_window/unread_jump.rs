@@ -1,22 +1,28 @@
 //! KB-S6: the unread jump keys. Option-Shift-Down and Up move to the next or
 //! previous conversation with unread messages (as in Slack) and land on its
-//! first unread message. Must never mark anything read just by passing over
-//! it: a conversation reached this way is marked read only once the person
-//! stays on it, by the usual rule (window focused, the newest message in
-//! view).
+//! first unread message.
+//!
+//! Must never mark anything read just by passing over it. What is allowed: a
+//! conversation reached this way may be marked read only after its messages
+//! have been on screen, in the focused window, for [`READ_AFTER`] without a
+//! break, while the person is still where the jump took them; and then only
+//! by the usual rule (the newest message in view). Any other way of moving
+//! ends the jump, and the usual rules apply again.
 use super::{AppWindow, conversation_id_from_navigated_route};
 use crate::{
     app::commands,
-    domain::ids::ConversationId,
-    models::{sidebar_model::UnreadJump, timeline_model::first_unread_landing},
+    domain::{ids::ConversationId, route::Route},
+    models::{
+        sidebar_model::UnreadJump,
+        timeline_model::{TimelineRow, first_unread_landing},
+    },
 };
 use gpui_kit::{Context, ListOffset, Window, px};
 use std::time::{Duration, Instant};
 
-/// How long the messages of a conversation reached by a jump must have been
-/// on screen before it can be marked read: shorter stops are passing over it
-/// on the way somewhere else. Counted from when its messages first show, so a
-/// slow load never counts as time spent reading.
+/// How long a jumped-to conversation's messages must have been on screen, in
+/// the focused window and without a break, before it can be marked read:
+/// shorter stops are passing over it on the way somewhere else.
 pub(super) const READ_AFTER: Duration = Duration::from_secs(2);
 /// How long after its messages first show a jump still moves the timeline to
 /// the first unread one; later, the person may already be reading, so it
@@ -26,37 +32,59 @@ pub(super) const LAND_WITHIN: Duration = Duration::from_secs(3);
 /// The conversation the last jump went to.
 #[derive(Clone, Debug)]
 pub(super) struct UnreadJumpLanding {
+    route: Route,
     conversation_id: ConversationId,
     /// When its messages first showed; `None` while still loading.
-    shown_at: Option<Instant>,
+    first_shown: Option<Instant>,
+    /// Since when its messages have been on screen in the focused window
+    /// without a break; `None` while not.
+    seen_since: Option<Instant>,
     landed: bool,
 }
 
 impl UnreadJumpLanding {
-    pub(super) fn new(conversation_id: ConversationId) -> Self {
+    pub(super) fn new(route: Route, conversation_id: ConversationId) -> Self {
         Self {
+            route,
             conversation_id,
-            shown_at: None,
+            first_shown: None,
+            seen_since: None,
             landed: false,
         }
     }
 
-    /// Notes that the timeline of `open` shows messages (`has_messages`) at
-    /// `now`; only the first time for the conversation jumped to counts.
-    pub(super) fn note_shown(&mut self, open: &ConversationId, has_messages: bool, now: Instant) {
-        if self.shown_at.is_none() && has_messages && &self.conversation_id == open {
-            self.shown_at = Some(now);
+    /// Whether `current` is still where the jump went.
+    pub(super) fn is_at(&self, current: &Route) -> bool {
+        &self.route == current
+    }
+
+    /// Records what is on screen at `now`: the timeline of `open`, showing
+    /// messages or not, in a window focused or not. Anything but this
+    /// conversation's messages in the focused window breaks the seeing.
+    pub(super) fn observe(
+        &mut self,
+        open: &ConversationId,
+        has_messages: bool,
+        focused: bool,
+        now: Instant,
+    ) {
+        let here = &self.conversation_id == open && has_messages;
+        if here {
+            self.first_shown.get_or_insert(now);
+        }
+        if here && focused {
+            self.seen_since.get_or_insert(now);
+        } else {
+            self.seen_since = None;
         }
     }
 
-    /// Whether marking `open` read must wait at `now`: it is the conversation
-    /// just jumped to, and its messages have not been on screen long enough
-    /// (or are not there yet).
+    /// Whether marking `open` read must wait at `now`.
     pub(super) fn holds_mark_read(&self, open: &ConversationId, now: Instant) -> bool {
         &self.conversation_id == open
             && self
-                .shown_at
-                .is_none_or(|shown| now.saturating_duration_since(shown) < READ_AFTER)
+                .seen_since
+                .is_none_or(|since| now.saturating_duration_since(since) < READ_AFTER)
     }
 
     /// Whether the timeline of `open` should still be moved to its first
@@ -65,7 +93,7 @@ impl UnreadJumpLanding {
         !self.landed
             && &self.conversation_id == open
             && self
-                .shown_at
+                .first_shown
                 .is_none_or(|shown| now.saturating_duration_since(shown) < LAND_WITHIN)
     }
 }
@@ -100,32 +128,60 @@ impl AppWindow {
         let Some(route) = self.models.sidebar.unread_jump_target(&current, jump) else {
             return;
         };
-        self.unread_jump = conversation_id_from_navigated_route(&route).map(UnreadJumpLanding::new);
+        // Before navigating, so the hold is in place from the first moment;
+        // navigating this way does not clear it, any other way does.
+        self.unread_jump = conversation_id_from_navigated_route(&route)
+            .map(|conversation_id| UnreadJumpLanding::new(route.clone(), conversation_id));
         self.models.sidebar.highlighted_route = Some(route.clone());
         self.navigate_to_marking_read(route.clone(), false, window, cx);
         self.reveal_sidebar_route(&route);
-        // The rows may already be here (a conversation opened before).
+        // Cached rows may have landed during navigation, before it moved the
+        // view to the newest message: land again, last, so the landing wins.
+        if let Some(jump) = self.unread_jump.as_mut() {
+            jump.landed = false;
+        }
         if self.land_on_first_unread() {
             self.refresh(cx);
         }
     }
 
-    /// Moves the timeline to the first unread message of the conversation the
-    /// last jump went to, once its rows show one. True when it moved.
-    pub(super) fn land_on_first_unread(&mut self) -> bool {
-        let now = Instant::now();
-        let open = &self.models.timeline.conversation_id;
+    /// Brings the last jump up to date with what is on screen, and ends it
+    /// once the person has moved somewhere else.
+    pub(super) fn observe_unread_jump(&mut self) {
+        // The conversation counts as seen only in the focused window with
+        // nothing covering it (quick switcher, command palette, image...).
+        let seeing = self.window_is_focused && !self.timeline_interactions_blocked_by_overlay();
         let Some(jump) = self.unread_jump.as_mut() else {
-            return false;
+            return;
         };
+        if !jump.is_at(&self.models.navigation.current) {
+            self.unread_jump = None;
+            return;
+        }
         let has_messages = self
             .models
             .timeline
             .rows
             .iter()
-            .any(|row| matches!(row, crate::models::timeline_model::TimelineRow::Message(_)));
-        jump.note_shown(open, has_messages, now);
-        if !jump.wants_landing(open, now) {
+            .any(|row| matches!(row, TimelineRow::Message(_)));
+        jump.observe(
+            &self.models.timeline.conversation_id,
+            has_messages,
+            seeing,
+            Instant::now(),
+        );
+    }
+
+    /// Moves the timeline to the first unread message of the conversation the
+    /// last jump went to, once its rows show one. True when it moved.
+    pub(super) fn land_on_first_unread(&mut self) -> bool {
+        self.observe_unread_jump();
+        let open = &self.models.timeline.conversation_id;
+        if !self
+            .unread_jump
+            .as_ref()
+            .is_some_and(|jump| jump.wants_landing(open, Instant::now()))
+        {
             return false;
         }
         let Some((row_index, message_id)) = first_unread_landing(&self.models.timeline.rows) else {
@@ -146,7 +202,8 @@ impl AppWindow {
 
     /// Whether marking the open conversation read must wait, because the
     /// person only just jumped to it.
-    pub(super) fn unread_jump_holds_mark_read(&self) -> bool {
+    pub(super) fn unread_jump_holds_mark_read(&mut self) -> bool {
+        self.observe_unread_jump();
         self.unread_jump.as_ref().is_some_and(|jump| {
             jump.holds_mark_read(&self.models.timeline.conversation_id, Instant::now())
         })
@@ -156,42 +213,82 @@ impl AppWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::ids::{ChannelId, WorkspaceId};
 
     fn id(value: &str) -> ConversationId {
         ConversationId::new(value.to_string())
     }
 
+    fn jump_to(value: &str) -> UnreadJumpLanding {
+        let route = Route::Channel {
+            workspace_id: WorkspaceId::new("ws"),
+            channel_id: ChannelId::new(value),
+        };
+        UnreadJumpLanding::new(route, id(value))
+    }
+
     #[test]
-    fn a_conversation_jumped_to_is_not_read_until_its_messages_have_been_seen_a_while() {
+    fn nothing_is_read_while_the_conversation_is_still_loading() {
         let start = Instant::now();
-        let mut jump = UnreadJumpLanding::new(id("alpha"));
+        let mut jump = jump_to("alpha");
         assert!(jump.holds_mark_read(&id("alpha"), start));
-        // Still loading, however long: nothing on screen, nothing read.
-        let shown = start + READ_AFTER * 10;
-        assert!(jump.holds_mark_read(&id("alpha"), shown));
-        // An empty timeline, or another conversation's rows, start no clock.
-        jump.note_shown(&id("alpha"), false, shown);
-        jump.note_shown(&id("beta"), true, shown);
-        assert!(jump.holds_mark_read(&id("alpha"), shown + READ_AFTER * 10));
-        // The clock starts when its messages first show, and only once.
-        jump.note_shown(&id("alpha"), true, shown);
-        jump.note_shown(&id("alpha"), true, shown + READ_AFTER);
-        assert!(jump.holds_mark_read(&id("alpha"), shown + READ_AFTER / 2));
-        assert!(!jump.holds_mark_read(&id("alpha"), shown + READ_AFTER));
+        // However long the load takes, with nothing on screen.
+        for later in [start + READ_AFTER, start + READ_AFTER * 10] {
+            jump.observe(&id("alpha"), false, true, later);
+            assert!(jump.holds_mark_read(&id("alpha"), later));
+        }
+        // Another conversation's rows start no clock.
+        jump.observe(&id("beta"), true, true, start);
+        assert!(jump.holds_mark_read(&id("alpha"), start + READ_AFTER * 10));
+    }
+
+    #[test]
+    fn read_only_after_two_unbroken_focused_seconds_on_screen() {
+        let start = Instant::now();
+        let mut jump = jump_to("alpha");
+        jump.observe(&id("alpha"), true, true, start);
+        jump.observe(&id("alpha"), true, true, start + READ_AFTER / 2);
+        assert!(jump.holds_mark_read(&id("alpha"), start + READ_AFTER / 2));
+        assert!(!jump.holds_mark_read(&id("alpha"), start + READ_AFTER));
         // Any other conversation keeps the usual rule.
         assert!(!jump.holds_mark_read(&id("beta"), start));
     }
 
     #[test]
+    fn switching_away_from_the_window_starts_the_clock_again() {
+        let start = Instant::now();
+        let mut jump = jump_to("alpha");
+        jump.observe(&id("alpha"), true, true, start);
+        // Away within the two seconds, back much later.
+        jump.observe(&id("alpha"), true, false, start + READ_AFTER / 2);
+        let back = start + READ_AFTER * 10;
+        assert!(jump.holds_mark_read(&id("alpha"), back));
+        jump.observe(&id("alpha"), true, true, back);
+        assert!(jump.holds_mark_read(&id("alpha"), back));
+        assert!(jump.holds_mark_read(&id("alpha"), back + READ_AFTER / 2));
+        assert!(!jump.holds_mark_read(&id("alpha"), back + READ_AFTER));
+    }
+
+    #[test]
+    fn the_jump_belongs_to_where_it_went() {
+        let jump = jump_to("alpha");
+        assert!(jump.is_at(&jump_to("alpha").route));
+        assert!(!jump.is_at(&jump_to("beta").route));
+    }
+
+    #[test]
     fn a_jump_lands_once_and_only_on_its_own_conversation_while_fresh() {
         let start = Instant::now();
-        let mut jump = UnreadJumpLanding::new(id("alpha"));
+        let mut jump = jump_to("alpha");
         assert!(jump.wants_landing(&id("alpha"), start));
         assert!(!jump.wants_landing(&id("beta"), start));
         // A slow load still lands once its messages show.
         let shown = start + LAND_WITHIN * 10;
         assert!(jump.wants_landing(&id("alpha"), shown));
-        jump.note_shown(&id("alpha"), true, shown);
+        jump.observe(&id("alpha"), true, true, shown);
+        // Switching away does not restart the landing window.
+        jump.observe(&id("alpha"), true, false, shown + LAND_WITHIN / 2);
+        jump.observe(&id("alpha"), true, true, shown + LAND_WITHIN / 2);
         assert!(jump.wants_landing(&id("alpha"), shown + LAND_WITHIN / 2));
         assert!(!jump.wants_landing(&id("alpha"), shown + LAND_WITHIN));
         jump.landed = true;
