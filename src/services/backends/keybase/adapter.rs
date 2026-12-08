@@ -710,6 +710,16 @@ impl ChatBackend for KeybaseBackend {
                     );
                 }
 
+                // G3 (E4): the person now sees these replies. Local cache only;
+                // nothing is marked read in Keybase. A failed or empty read writes
+                // no mark, so replies stay new rather than wrongly seen.
+                record_thread_seen(
+                    &self.local_store,
+                    &conversation_id,
+                    &effective_root,
+                    &messages,
+                );
+
                 if thread_open_profile_enabled() {
                     let total_us = load_thread_started_at.elapsed().as_micros();
                     warn!(
@@ -1137,6 +1147,13 @@ impl ChatBackend for KeybaseBackend {
                     .as_ref()
                     .and_then(provider_message_ref_to_message_id)
                     .and_then(|message_id| message_id.0.parse::<i64>().ok());
+                // G3 (E4): replying means the person has seen the thread so far.
+                if let Some(parent) = reply_to
+                    .as_ref()
+                    .and_then(provider_message_ref_to_message_id)
+                {
+                    record_thread_seen_on_reply(&self.local_store, &conversation_id, &parent);
+                }
                 let mut emitted = Vec::new();
                 let command = builtin_command(&text);
                 if let Some(path) = socket_path()
@@ -6695,6 +6712,37 @@ fn resolve_thread_root_for_message(
         break;
     }
     current
+}
+
+/// G3 (E4): moves the thread's local seen mark to the newest message just
+/// read. Errors are logged and dropped: a missing mark only leaves replies
+/// counted as new, never hides one.
+fn record_thread_seen(
+    local_store: &LocalStore,
+    conversation_id: &ConversationId,
+    root_id: &MessageId,
+    messages: &[MessageRecord],
+) {
+    let Some(newest) = crate::domain::thread_view::seen_mark_after_load(messages) else {
+        return;
+    };
+    if let Err(error) = local_store.advance_thread_seen_mark(conversation_id, root_id, newest) {
+        warn!(target: "zbase.threads", %error, "could not save thread seen mark");
+    }
+}
+
+/// G3 (E4): the person is replying to `parent`, so they have seen its thread
+/// as it stands in the local cache.
+fn record_thread_seen_on_reply(
+    local_store: &LocalStore,
+    conversation_id: &ConversationId,
+    parent: &MessageId,
+) {
+    let root = resolve_thread_root_for_message(local_store, conversation_id, parent, None);
+    match local_store.load_thread_messages(conversation_id, &root) {
+        Ok(messages) => record_thread_seen(local_store, conversation_id, &root, &messages),
+        Err(error) => warn!(target: "zbase.threads", %error, "could not read thread for seen mark"),
+    }
 }
 
 fn hydrate_thread_metadata(local_store: &LocalStore, message: &mut MessageRecord) {

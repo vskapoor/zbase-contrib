@@ -179,6 +179,22 @@ pub fn newest_reply_id(replies: &[MessageRecord]) -> Option<&MessageId> {
         .max_by(|left, right| compare_message_ids(left, right))
 }
 
+/// The mark to store after a thread was read: the newest message Keybase has
+/// given a number to. Messages still sending, or that failed, never become the
+/// mark, since their ids are local and would sort past every real reply.
+pub fn seen_mark_after_load(messages: &[MessageRecord]) -> Option<&MessageId> {
+    let sent: Vec<&MessageRecord> = messages
+        .iter()
+        .filter(|message| {
+            matches!(message.send_state, MessageSendState::Sent)
+                && message.id.0.parse::<u64>().is_ok()
+        })
+        .collect();
+    sent.into_iter()
+        .map(|message| &message.id)
+        .max_by(|left, right| compare_message_ids(left, right))
+}
+
 /// A plain sent text message, for tests.
 #[cfg(test)]
 pub fn test_message(conversation_id: &str, id: &str, author: &str) -> MessageRecord {

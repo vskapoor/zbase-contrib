@@ -34,6 +34,27 @@ fn ids_compare_as_numbers() {
 }
 
 #[test]
+fn seen_mark_is_the_newest_numbered_sent_message() {
+    let root = test_message("a", "5", "maya");
+    let nine = test_reply("a", "9", "theo", "5", "5");
+    let ten = test_reply("a", "10", "theo", "9", "5");
+    let mut pending = test_reply("a", "client-abc", "maya", "10", "5");
+    pending.send_state = MessageSendState::Pending;
+    let mut failed = test_reply("a", "99", "maya", "10", "5");
+    failed.send_state = MessageSendState::Failed;
+    let messages = vec![root, nine, ten, pending, failed];
+    assert_eq!(seen_mark_after_load(&messages), Some(&MessageId::new("10")));
+}
+
+#[test]
+fn seen_mark_after_an_empty_or_unsent_load_is_none() {
+    assert_eq!(seen_mark_after_load(&[]), None);
+    let mut pending = test_message("a", "client-abc", "maya");
+    pending.send_state = MessageSendState::Pending;
+    assert_eq!(seen_mark_after_load(&[pending]), None);
+}
+
+#[test]
 fn threads_with_new_replies_come_first_then_latest_activity() {
     let mut old_new = ThreadsInboxItem::for_test("a", "5");
     old_new.new_replies = 1;
