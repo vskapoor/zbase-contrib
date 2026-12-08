@@ -117,6 +117,136 @@ pub struct TimelineModel {
     /// The kept-out replies themselves, so the thread panel can always show
     /// them even when its own read of the thread fails or comes back short.
     pub kept_out_messages: Vec<MessageRecord>,
+    /// Slackbase: the floating bar button the keyboard is on, on the
+    /// highlighted message (index into [`MessageBarButton::ALL`]).
+    pub bar_focus: Option<usize>,
+    /// Slackbase: the bar's "More actions" menu, while it is open.
+    pub message_menu: Option<MessageMenu>,
+    /// KB-S4: Keybase lets the current person pin in this conversation.
+    pub can_pin: bool,
+    /// KB-S4: the conversation's pinned message, whether or not its banner was dismissed.
+    pub pinned_message_id: Option<MessageId>,
+}
+
+impl TimelineModel {
+    /// What the More menu offers on one message.
+    pub fn menu_facts(&self, message: &MessageRecord, is_thread: bool) -> MessageMenuFacts {
+        let is_own = self
+            .current_user_id
+            .as_ref()
+            .is_some_and(|me| me.0.eq_ignore_ascii_case(&message.author_id.0));
+        let is_message = message.event.is_none();
+        MessageMenuFacts {
+            is_own,
+            can_edit: is_own && !is_thread && is_message,
+            can_pin: self.can_pin
+                && is_message
+                && message.send_state == crate::domain::message::MessageSendState::Sent,
+            is_pinned: self.pinned_message_id.as_ref() == Some(&message.id),
+        }
+    }
+}
+
+/// Slackbase: the buttons of the floating bar a hovered or keyboard-focused
+/// message shows, in order. "Save" waits for a saved-messages feature.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MessageBarButton {
+    React,
+    Reply,
+    Share,
+    More,
+}
+
+impl MessageBarButton {
+    pub const ALL: [MessageBarButton; 4] = [Self::React, Self::Reply, Self::Share, Self::More];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::React => "Add reaction",
+            Self::Reply => "Reply in thread",
+            Self::Share => "Copy link to message",
+            Self::More => "More actions",
+        }
+    }
+}
+
+/// Slackbase: what the "More actions" menu offers on a message.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MessageMenuItem {
+    CopyText,
+    /// KB-S4: pin this message to the conversation's banner.
+    Pin,
+    /// KB-S4: this message is the pinned one; take it off the banner.
+    Unpin,
+    Edit,
+    Delete,
+}
+
+/// What the "More actions" menu needs to know about one message.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MessageMenuFacts {
+    pub is_own: bool,
+    /// Your own message outside the thread pane (edits happen in the main composer).
+    pub can_edit: bool,
+    /// Keybase lets this person pin here, and the message is a sent one.
+    pub can_pin: bool,
+    /// This message is the conversation's pinned message.
+    pub is_pinned: bool,
+}
+
+impl MessageMenuItem {
+    /// Copy text always; Pin or Unpin only where Keybase allows the person to
+    /// pin; Edit and Delete on your own message.
+    pub fn for_message(facts: MessageMenuFacts) -> Vec<MessageMenuItem> {
+        let mut items = vec![Self::CopyText];
+        if facts.can_pin {
+            items.push(if facts.is_pinned {
+                Self::Unpin
+            } else {
+                Self::Pin
+            });
+        }
+        if facts.can_edit {
+            items.push(Self::Edit);
+        }
+        if facts.is_own {
+            items.push(Self::Delete);
+        }
+        items
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::CopyText => "Copy text",
+            Self::Pin => "Pin to conversation",
+            Self::Unpin => "Unpin",
+            Self::Edit => "Edit message",
+            Self::Delete => "Delete message",
+        }
+    }
+}
+
+/// Slackbase: the open "More actions" menu and the item the keyboard is on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MessageMenu {
+    pub message_id: MessageId,
+    pub is_thread: bool,
+    pub items: Vec<MessageMenuItem>,
+    pub highlighted: Option<usize>,
+}
+
+/// Moves a keyboard position among `len` choices: from nothing, forward lands
+/// on the first and back on the last; it stops at either end.
+pub fn step_choice(current: Option<usize>, len: usize, forward: bool) -> Option<usize> {
+    if len == 0 {
+        return None;
+    }
+    Some(match (current, forward) {
+        (None, true) => 0,
+        (None, false) => len - 1,
+        (Some(index), true) => (index + 1).min(len - 1),
+        (Some(index), false) => index.saturating_sub(1),
+    })
 }
 
 /// After the rows are built with some replies kept out: each parent's reply
@@ -256,6 +386,90 @@ impl DayDividers {
         }
         self.current = Some(day);
         Some(crate::util::formatting::day_divider_label(day, self.today))
+    }
+}
+
+#[cfg(test)]
+mod message_bar_tests {
+    use super::{MessageBarButton, MessageMenuFacts, MessageMenuItem, step_choice};
+
+    #[test]
+    fn bar_is_react_reply_share_more_in_that_order() {
+        assert_eq!(
+            MessageBarButton::ALL,
+            [
+                MessageBarButton::React,
+                MessageBarButton::Reply,
+                MessageBarButton::Share,
+                MessageBarButton::More,
+            ]
+        );
+        // Every button names what it does for its tooltip and screen readers.
+        for button in MessageBarButton::ALL {
+            assert!(!button.label().is_empty());
+        }
+    }
+
+    #[test]
+    fn more_menu_offers_edit_and_delete_only_on_your_own_messages() {
+        use MessageMenuItem::*;
+        let facts = |is_own, can_edit| MessageMenuFacts {
+            is_own,
+            can_edit,
+            ..MessageMenuFacts::default()
+        };
+        assert_eq!(
+            MessageMenuItem::for_message(facts(false, false)),
+            vec![CopyText]
+        );
+        assert_eq!(
+            MessageMenuItem::for_message(facts(true, true)),
+            vec![CopyText, Edit, Delete]
+        );
+        // Your own message in the thread pane: edits happen in the main composer.
+        assert_eq!(
+            MessageMenuItem::for_message(facts(true, false)),
+            vec![CopyText, Delete]
+        );
+    }
+
+    #[test]
+    fn more_menu_offers_pin_or_unpin_only_to_people_allowed_to_pin() {
+        use MessageMenuItem::*;
+        let facts = |can_pin, is_pinned| MessageMenuFacts {
+            can_pin,
+            is_pinned,
+            ..MessageMenuFacts::default()
+        };
+        assert_eq!(
+            MessageMenuItem::for_message(facts(true, false)),
+            vec![CopyText, Pin]
+        );
+        assert_eq!(
+            MessageMenuItem::for_message(facts(true, true)),
+            vec![CopyText, Unpin]
+        );
+        // Refused by Keybase: neither choice is offered, pinned or not.
+        assert_eq!(
+            MessageMenuItem::for_message(facts(false, false)),
+            vec![CopyText]
+        );
+        assert_eq!(
+            MessageMenuItem::for_message(facts(false, true)),
+            vec![CopyText]
+        );
+        assert_eq!(Pin.label(), "Pin to conversation");
+        assert_eq!(Unpin.label(), "Unpin");
+    }
+
+    #[test]
+    fn keyboard_steps_land_on_an_end_and_stop_there() {
+        assert_eq!(step_choice(None, 4, true), Some(0));
+        assert_eq!(step_choice(None, 4, false), Some(3));
+        assert_eq!(step_choice(Some(1), 4, true), Some(2));
+        assert_eq!(step_choice(Some(3), 4, true), Some(3));
+        assert_eq!(step_choice(Some(0), 4, false), Some(0));
+        assert_eq!(step_choice(Some(2), 0, true), None);
     }
 }
 

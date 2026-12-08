@@ -3,7 +3,9 @@ use crate::views::typography;
 pub(crate) mod layout_anchor;
 use crate::util::emoji_aliases::{normalize_emoji_alias, standard_emoji_for_alias};
 mod reply_context;
-use super::quick_react_placement::{BUTTON_SIZE, HoverGeometry, toolbar_size};
+use super::quick_react_placement::{
+    BUTTON_SIZE, HoverGeometry, bar_gap, bar_padding, toolbar_size,
+};
 use crate::{
     domain::{
         affinity::Affinity,
@@ -13,8 +15,9 @@ use crate::{
     },
     models::overlay_model::{ReactionGlyph, ReactionHoverContent},
     models::timeline_model::{
-        EventSpan, InlineEmojiRender, MessageReactionRender, MessageRow, QuickReactRecent,
-        SystemEventIcon, ThreadSummary, TimelineModel, TimelineRow,
+        EventSpan, InlineEmojiRender, MessageBarButton, MessageMenu, MessageMenuItem,
+        MessageReactionRender, MessageRow, SystemEventIcon, ThreadSummary, TimelineModel,
+        TimelineRow,
     },
     state::state::UploadProgress,
     util::formatting::{
@@ -27,20 +30,20 @@ use crate::{
         arrow_left_icon, arrow_right_icon, attachment_display_label, attachment_header_row,
         attachment_image_source, attachment_lightbox_source,
         avatar::{Avatar, default_avatar_background},
-        border, clipboard_icon, copy_icon, danger, display_image_source, format_duration_ms,
+        border, danger, display_image_source, format_duration_ms,
         github_pr_preview::render_github_pr_preview,
         github_stack_preview::render_github_stack_preview,
         glass_surface_dark, hash_icon,
         inline_markdown::{InlineMarkdownConfig, apply_inline_markdown, remap_source_byte_range},
         link, media_frame, mono_font_family, mono_font_size, new_messages, panel_alt_bg, panel_bg,
-        pencil_icon, pin_icon, play_icon, plus_icon,
+        pin_icon, play_icon, plus_icon,
         scaled_image::Fit,
         selectable_text::{
             InlineAttachment, LinkRange, SelectableText, StyledRange, resolve_selectable_text,
             resolve_selectable_text_inline, resolve_selectable_text_with_attachments,
         },
         shell_border, sliders_icon, subtle_surface, text_primary, text_secondary, thread_icon,
-        tint, trash_icon,
+        tint,
         truncated_line::{Segment, TruncatedLine},
         warning, warning_soft,
     },
@@ -587,9 +590,12 @@ impl TimelineList {
             }
         };
 
+        // A column, so a message card with side margins still fills the row.
         div()
             .w_full()
             .min_w(px(0.))
+            .flex()
+            .flex_col()
             .child(row_element)
             .into_any_element()
     }
@@ -775,9 +781,20 @@ impl TimelineList {
                 container: timeline.hovered_message_bounds?,
                 viewport: timeline.hovered_message_viewport_size?,
                 has_header: show_header,
-                is_last_message,
             })
         })();
+        // Slackbase: the keyboard's place on this message's bar (main timeline
+        // only, where Up and Down highlight messages), and its open menu.
+        let keyboard_focused =
+            !is_thread && timeline.highlighted_message_id.as_ref() == Some(&row.message.id);
+        let bar = BarState {
+            focus: timeline.bar_focus.filter(|_| keyboard_focused),
+            menu: timeline
+                .message_menu
+                .as_ref()
+                .filter(|menu| menu.message_id == row.message.id && menu.is_thread == is_thread),
+            facts: timeline.menu_facts(&row.message, is_thread),
+        };
         content = content.child(Self::render_message(
             &row.message,
             is_highlighted,
@@ -798,13 +815,21 @@ impl TimelineList {
             row.message.edited.is_some(),
             video_render_cache,
             message_memo,
-            timeline.quick_react_recent.as_ref(),
+            bar,
             timeline.upload_progress.get(&row.message.id).copied(),
             code_highlight_cache,
             selectable_texts,
             cx,
         ));
 
+        // Slackbase: the soft card behind a hovered message, ringed while the
+        // keyboard is on it.
+        let card = MessageCard {
+            raised: is_hovered
+                && !is_highlighted
+                && timeline.open_thread_root_id.as_ref() != Some(&row.message.id),
+            keyboard: keyboard_focused && is_hovered,
+        };
         let hover_msg_id = row.message.id.clone();
         let row_wrapper = if show_header {
             let hover_msg_id_for_anchor = row.message.id.clone();
@@ -828,21 +853,14 @@ impl TimelineList {
                         cx.stop_propagation();
                     }),
                 )
-                .w_full()
                 .min_w(px(0.))
-                .px_4()
                 .flex()
                 .gap(px(AVATAR_TEXT_GAP_PX))
                 .items_start()
                 // A new author block: air above the name separates one turn
                 // from the last; the bold name does the rest.
                 .pt(px(TURN_GAP_PX))
-                .when(
-                    is_hovered
-                        && !is_highlighted
-                        && timeline.open_thread_root_id.as_ref() != Some(&row.message.id),
-                    |d| d.bg(tint(panel_alt_bg(), 0.25)),
-                )
+                .map(|row| message_card(row, card))
                 .child(
                     div()
                         .id(SharedString::from(format!(
@@ -892,18 +910,11 @@ impl TimelineList {
                         cx.stop_propagation();
                     }),
                 )
-                .w_full()
                 .min_w(px(0.))
-                .px_4()
                 .flex()
                 .gap(px(AVATAR_TEXT_GAP_PX))
                 .items_start()
-                .when(
-                    is_hovered
-                        && !is_highlighted
-                        && timeline.open_thread_root_id.as_ref() != Some(&row.message.id),
-                    |d| d.bg(tint(panel_alt_bg(), 0.25)),
-                )
+                .map(|row| message_card(row, card))
                 // A continuation has no time to sit beside, so its clock sits
                 // in the avatar column, level with the first line.
                 .child(
@@ -978,7 +989,7 @@ impl TimelineList {
         show_edited_badge: bool,
         video_render_cache: &HashMap<String, Arc<RenderImage>>,
         message_memo: Option<&MessageRenderMemo>,
-        quick_react_recent: Option<&QuickReactRecent>,
+        bar: BarState<'_>,
         upload_progress: Option<UploadProgress>,
         code_highlight_cache: &mut crate::views::code_highlight::CodeHighlightCache,
         selectable_texts: &mut HashMap<String, Entity<SelectableText>>,
@@ -1434,15 +1445,15 @@ impl TimelineList {
                                     .into_any_element()
                             };
 
-                            // A soft tile with the avatars' rounded-square shape;
-                            // your own reaction is tinted with the accent.
+                            // Slackbase: a rounded chip; your own reaction is
+                            // tinted and edged with the accent.
                             let mine = reaction.reacted_by_me;
                             let chip = div()
                                 .min_h(typography::font_px(REACTION_TILE_PX))
                                 // The count's digit carries its own side bearing.
-                                .pl(px(8.))
-                                .pr(px(6.))
-                                .rounded(px(6.))
+                                .pl(px(9.))
+                                .pr(px(8.))
+                                .rounded_full()
                                 .border_1()
                                 .border_color(if mine {
                                     tint(accent(), 0.35)
@@ -1539,7 +1550,7 @@ impl TimelineList {
                                         "Add reaction".to_string(),
                                     ))
                                     .size(px(REACTION_TILE_PX))
-                                    .rounded(px(6.))
+                                    .rounded_full()
                                     .bg(tint(text_primary(), 0.06))
                                     .hover(|tile| tile.bg(tint(text_primary(), 0.1)))
                                     .cursor(gpui_kit::CursorStyle::PointingHand)
@@ -1569,204 +1580,105 @@ impl TimelineList {
                 }
             })
             .when_some(hover_geometry, |container, geometry| container.child({
-                let quick_react_buttons: Vec<AnyElement> = QUICK_REACT_EMOJI
+                // Slackbase: Slack's floating bar: react, reply in thread,
+                // share (copy a link), and More for the rest.
+                let message_id = message.id.clone();
+                let menu_items = MessageMenuItem::for_message(bar.facts);
+                let toolbar_size = toolbar_size(MessageBarButton::ALL.len());
+                let bar_buttons: Vec<AnyElement> = MessageBarButton::ALL
                     .iter()
-                    .map(|(alias, unicode)| {
-                        let msg_id = message.id.clone();
-                        let unicode_str = unicode.to_string();
-                        div()
-                            .id(SharedString::from(format!(
-                                "quick-react-{alias}-{}",
-                                message.id.0
-                            )))
-                            .tooltip(crate::views::tooltip::TextTooltip::single_line(format!(
-                                ":{alias}:"
-                            )))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.clear_hovered_message_immediate(cx);
-                                this.quick_react(msg_id.clone(), unicode_str.clone(), cx);
-                            }))
-                            .w(px(BUTTON_SIZE))
-                            .h(px(BUTTON_SIZE))
-                            .rounded_md()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .hover(|s| s.bg(subtle_surface()))
-                            .cursor(gpui_kit::CursorStyle::PointingHand)
-                            .text_size(typography::body())
-                            .child(unicode.to_string())
-                            .into_any_element()
+                    .enumerate()
+                    .map(|(index, button)| {
+                        let button = *button;
+                        let focused = bar.focus == Some(index);
+                        let menu_open = button == MessageBarButton::More && bar.menu.is_some();
+                        let message_id = message_id.clone();
+                        let menu_items = menu_items.clone();
+                        let icon = match button {
+                            MessageBarButton::React => "assets/icons/emoji.svg",
+                            MessageBarButton::Reply => crate::views::threads::THREAD_ICON,
+                            MessageBarButton::Share => "assets/icons/link.svg",
+                            MessageBarButton::More => "assets/icons/more-horizontal.svg",
+                        };
+                        Self::bar_button(
+                            button,
+                            &message.id.0,
+                            icon,
+                            focused,
+                            menu_open,
+                            cx.listener(move |this, _, window, cx| {
+                                this.activate_message_bar_button(
+                                    button,
+                                    message_id.clone(),
+                                    is_thread,
+                                    menu_items.clone(),
+                                    window,
+                                    cx,
+                                );
+                            }),
+                        )
                     })
                     .collect();
-
-                let recent_react_button: Option<AnyElement> =
-                    quick_react_recent.and_then(|recent| {
-                        let msg_id = message.id.clone();
-                        if let Some(unicode) = &recent.unicode {
-                            let emoji_text = unicode.clone();
-                            Some(
-                                div()
-                                    .id(SharedString::from(format!(
-                                        "quick-react-recent-{}",
-                                        message.id.0
-                                    )))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.clear_hovered_message_immediate(cx);
-                                        this.quick_react(msg_id.clone(), emoji_text.clone(), cx);
-                                    }))
-                                    .w(px(BUTTON_SIZE))
-                                    .h(px(BUTTON_SIZE))
-                                    .rounded_md()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .hover(|s| s.bg(subtle_surface()))
-                                    .cursor(gpui_kit::CursorStyle::PointingHand)
-                                    .text_size(typography::body())
-                                    .child(unicode.clone())
-                                    .into_any_element(),
+                let more_menu = bar.menu.map(|menu| {
+                    let entries = menu
+                        .items
+                        .iter()
+                        .map(|item| {
+                            let item = *item;
+                            let message_id = message_id.clone();
+                            crate::views::popup_menu::PopupMenuEntry::item(
+                                item.label(),
+                                cx.listener(move |this, _: &gpui_kit::ClickEvent, window, cx| {
+                                    this.activate_message_menu_item(
+                                        item,
+                                        message_id.clone(),
+                                        window,
+                                        cx,
+                                    );
+                                }),
                             )
-                        } else if let Some(asset_path) = &recent.asset_path {
-                            let emoji_alias = format!(":{}:", recent.alias);
-                            let path = asset_path.clone();
-                            Some(
-                                div()
-                                    .id(SharedString::from(format!(
-                                        "quick-react-recent-{}",
-                                        message.id.0
-                                    )))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.clear_hovered_message_immediate(cx);
-                                        this.quick_react(msg_id.clone(), emoji_alias.clone(), cx);
-                                    }))
-                                    .w(px(BUTTON_SIZE))
-                                    .h(px(BUTTON_SIZE))
-                                    .rounded_md()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .hover(|s| s.bg(subtle_surface()))
-                                    .cursor(gpui_kit::CursorStyle::PointingHand)
-                                    .child(img(SharedString::from(path)).w(px(18.)).h(px(18.)))
-                                    .into_any_element(),
-                            )
-                        } else {
-                            None
-                        }
-                    });
-
-                let message_id_for_picker = message.id.clone();
-                let message_id_for_thread_btn = message.id.clone();
-                let message_id_for_copy_link_btn = message.id.clone();
-                let message_id_for_copy_text_btn = message.id.clone();
-                let message_id_for_delete_btn = message.id.clone();
-                let message_id_for_edit_btn = message.id.clone();
-                let is_own_message = current_user_id
-                    .is_some_and(|id| id.0.eq_ignore_ascii_case(&message.author_id.0));
-                // Edits happen in the main composer, so the thread pane offers delete only.
-                let can_edit = is_own_message && !is_thread && message.event.is_none();
-                let toolbar_size = toolbar_size(
-                    QUICK_REACT_EMOJI.len(),
-                    recent_react_button.is_some(),
-                    usize::from(is_own_message) + usize::from(can_edit),
-                );
+                        })
+                        .collect();
+                    gpui_kit::anchored()
+                        .anchor(gpui_kit::Anchor::TopRight)
+                        .offset(gpui_kit::point(px(0.), px(4.)))
+                        .child(crate::views::popup_menu::popup_menu_highlighted(
+                            "message-more-menu",
+                            170.,
+                            entries,
+                            menu.highlighted,
+                            cx.listener(|this, _, _, cx| this.close_message_menu(true, cx)),
+                        ))
+                });
                 let inline_toolbar = div()
-                    .w(px(toolbar_size.width)).h(px(toolbar_size.height))
+                    .w(px(toolbar_size.width))
+                    .h(px(toolbar_size.height))
                     .flex()
                     .items_center()
-                    .rounded_md()
+                    .rounded(px(10.))
                     .bg(rgb(panel_bg()))
                     .border_1()
                     .border_color(shell_border())
-                    .px_0p5()
-                    .py_0p5()
-                    .gap_0p5()
-                    .children(quick_react_buttons)
-                    .when_some(recent_react_button, |d, btn| {
-                        d.child(
+                    .shadow(message_bar_shadow())
+                    .p(px(bar_padding()))
+                    .gap(px(bar_gap()))
+                    .children(bar_buttons)
+                    .when_some(more_menu, |bar, menu| {
+                        bar.child(
                             div()
-                                .w(px(1.))
-                                .h(px(16.))
-                                .bg(shell_border())
-                                .flex_shrink_0(),
+                                .absolute()
+                                .right_0()
+                                .top(relative(1.))
+                                .child(menu),
                         )
-                        .child(btn)
                     })
-                    .child(Self::toolbar_icon_button(
-                        "message-react-more",
-                        &message.id.0,
-                        "Add reaction",
-                        plus_icon(text_secondary()),
-                        cx.listener(move |this, _, _, cx| {
-                            this.clear_hovered_message_immediate(cx);
-                            this.react_to_message(message_id_for_picker.clone(), cx);
-                        }),
-                    ))
-                    .child(
-                        div()
-                            .w(px(1.))
-                            .h(px(16.))
-                            .bg(shell_border())
-                            .flex_shrink_0(),
-                    )
-                    .child(Self::toolbar_icon_button(
-                        "message-thread",
-                        &message.id.0,
-                        "Reply in thread",
-                        thread_icon(text_secondary()),
-                        cx.listener(move |this, _, window, cx| {
-                            this.clear_hovered_message_immediate(cx);
-                            this.open_thread(message_id_for_thread_btn.clone(), window, cx);
-                        }),
-                    ))
-                    .child(Self::toolbar_icon_button(
-                        "message-copy-link",
-                        &message.id.0,
-                        "Copy link",
-                        copy_icon(text_secondary()),
-                        cx.listener(move |this, _, _, cx| {
-                            this.clear_hovered_message_immediate(cx);
-                            this.copy_message_link(message_id_for_copy_link_btn.clone(), cx);
-                        }),
-                    ))
-                    .child(Self::toolbar_icon_button(
-                        "message-copy-text",
-                        &message.id.0,
-                        "Copy text",
-                        clipboard_icon(text_secondary()),
-                        cx.listener(move |this, _, _, cx| {
-                            this.clear_hovered_message_immediate(cx);
-                            this.copy_message_text(message_id_for_copy_text_btn.clone(), cx);
-                        }),
-                    ))
-                    .when(can_edit, |toolbar| {
-                        toolbar.child(Self::toolbar_icon_button(
-                            "message-edit",
-                            &message.id.0,
-                            "Edit",
-                            pencil_icon(text_secondary()),
-                            cx.listener(move |this, _, window, cx| {
-                                this.clear_hovered_message_immediate(cx);
-                                this.edit_message(message_id_for_edit_btn.clone(), window, cx);
-                            }),
-                        ))
-                    })
-                    .when(is_own_message, |toolbar| {
-                        toolbar.child(Self::toolbar_icon_button(
-                            "message-delete",
-                            &message.id.0,
-                            "Delete",
-                            trash_icon(danger()),
-                            cx.listener(move |this, _, _, cx| {
-                                this.clear_hovered_message_immediate(cx);
-                                this.delete_message(message_id_for_delete_btn.clone(), cx);
-                            }),
-                        ))
-                    });
+                    .relative();
 
                 let any_text_selected = selectable_texts.values().any(|entity| entity.read(cx).has_selection());
-                let placement = (!any_text_selected).then(|| geometry.local_placement(toolbar_size)).flatten();
+                // The keyboard's bar stays even over a text selection.
+                let placement = (!any_text_selected || bar.focus.is_some() || bar.menu.is_some())
+                    .then(|| geometry.local_placement(toolbar_size))
+                    .flatten();
                 if let Some(position) = placement {
                     let toolbar_wrapper = div().absolute().left(px(position.x)).top(px(position.y))
                         .block_mouse_except_scroll()
@@ -2374,30 +2286,53 @@ impl TimelineList {
         (width.max(min_width), height.max(min_height))
     }
 
-    fn toolbar_icon_button(
-        prefix: &str,
+    /// One button of the floating bar. `focused` draws the keyboard's focus
+    /// ring; `pressed` keeps More filled while its menu is open.
+    fn bar_button(
+        button: MessageBarButton,
         message_key: &str,
-        label: &str,
-        icon: AnyElement,
+        icon: &'static str,
+        focused: bool,
+        pressed: bool,
         listener: impl Fn(&gpui_kit::ClickEvent, &mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
     ) -> AnyElement {
+        let prefix = match button {
+            MessageBarButton::React => "message-bar-react",
+            MessageBarButton::Reply => "message-thread",
+            MessageBarButton::Share => "message-bar-share",
+            MessageBarButton::More => "message-bar-more",
+        };
         // G3 (E6): "Reply in thread" names its key, T, as Slack's does.
         let tooltip = crate::views::tooltip::TextTooltip::single_line_maybe_shortcut(
-            label.to_string(),
-            (prefix == "message-thread").then(|| "T".to_string()),
+            button.label().to_string(),
+            (button == MessageBarButton::Reply).then(|| "T".to_string()),
         );
         div()
             .id(SharedString::from(format!("{prefix}-{message_key}")))
-            .tooltip(tooltip)
+            .when(!pressed, |button| button.tooltip(tooltip))
             .on_click(listener)
             .w(px(BUTTON_SIZE))
             .h(px(BUTTON_SIZE))
-            .rounded_md()
+            .flex_shrink_0()
+            .rounded(px(7.))
             .flex()
             .items_center()
             .justify_center()
-            .hover(|s| s.bg(subtle_surface()))
-            .child(icon)
+            .cursor(gpui_kit::CursorStyle::PointingHand)
+            .when(pressed, |button| button.bg(tint(text_primary(), 0.10)))
+            .hover(|s| s.bg(tint(text_primary(), 0.08)))
+            .when(focused, |button| {
+                button.shadow(vec![crate::views::focus_ring_inset()])
+            })
+            .child(crate::views::icon_asset(
+                icon,
+                16.,
+                if focused || pressed {
+                    text_primary()
+                } else {
+                    text_secondary()
+                },
+            ))
             .into_any_element()
     }
 
@@ -3778,32 +3713,123 @@ fn render_reply_quote(
         .into_any_element()
 }
 
+/// Slackbase: how a message row's card is drawn this frame.
+#[derive(Clone, Copy)]
+struct MessageCard {
+    /// Hovered: a soft fill, a hairline edge and a small shadow.
+    raised: bool,
+    /// The keyboard is on it: the focus ring around the card.
+    keyboard: bool,
+}
+
+/// Inset from the timeline's sides, then padding inside: together the 16px
+/// the rows always had, so names and avatars stay where they were.
+const CARD_INSET_PX: f32 = 8.;
+const CARD_PADDING_PX: f32 = 8.;
+
+/// Slackbase: each message row is a rounded card, drawn only while hovered
+/// or focused. The edge and lift are shadows, so nothing moves on hover.
+fn message_card(
+    row: gpui_kit::Stateful<gpui_kit::Div>,
+    card: MessageCard,
+) -> gpui_kit::Stateful<gpui_kit::Div> {
+    let dark = crate::views::is_dark_theme();
+    let mut shadows = Vec::new();
+    if card.keyboard {
+        shadows.push(crate::views::focus_ring_inset());
+    } else if card.raised {
+        shadows.push(gpui_kit::BoxShadow {
+            inset: true,
+            color: rgb(border()).into(),
+            offset: gpui_kit::point(px(0.), px(0.)),
+            blur_radius: px(0.),
+            spread_radius: px(1.),
+        });
+    }
+    if card.raised || card.keyboard {
+        shadows.push(gpui_kit::BoxShadow {
+            inset: false,
+            color: tint(0x000000, if dark { 0.30 } else { 0.06 }),
+            offset: gpui_kit::point(px(0.), px(1.)),
+            blur_radius: px(4.),
+            spread_radius: px(0.),
+        });
+    }
+    row.mx(px(CARD_INSET_PX))
+        .px(px(CARD_PADDING_PX))
+        .pb(px(3.))
+        .rounded(px(12.))
+        .when(card.raised || card.keyboard, |row| {
+            row.bg(rgb(message_card_fill())).shadow(shadows)
+        })
+}
+
+/// The hovered card's fill: a step off the conversation panel's own.
+fn message_card_fill() -> u32 {
+    if crate::views::is_dark_theme() {
+        0x242428
+    } else {
+        0xf8f8fa
+    }
+}
+
+/// Slackbase: the floating bar's lift off the message under it.
+fn message_bar_shadow() -> Vec<gpui_kit::BoxShadow> {
+    vec![gpui_kit::BoxShadow {
+        inset: false,
+        color: tint(
+            0x000000,
+            if crate::views::is_dark_theme() {
+                0.40
+            } else {
+                0.12
+            },
+        ),
+        offset: gpui_kit::point(px(0.), px(4.)),
+        blur_radius: px(14.),
+        spread_radius: px(0.),
+    }]
+}
+
+/// What the floating bar of one message shows for the keyboard: the button
+/// the keyboard is on, and the open More menu.
+#[derive(Clone, Copy, Default)]
+struct BarState<'a> {
+    focus: Option<usize>,
+    menu: Option<&'a MessageMenu>,
+    /// What the More menu offers on this message.
+    facts: crate::models::timeline_model::MessageMenuFacts,
+}
+
 fn hairline(color: u32) -> gpui_kit::Div {
     div().flex_1().min_w(px(16.)).h(px(1.)).bg(rgb(color))
 }
 
-/// Centered day label on a hairline ("Yesterday", "Tuesday, Nov 4").
+/// Slackbase: the day ("Yesterday", "Tuesday, Nov 4") as a centered pill,
+/// with no rule across the timeline.
 fn day_divider(label: &str, compact: bool) -> AnyElement {
     div()
         .w_full()
         .px_4()
-        // The author block below brings its own TURN_GAP_PX, so the rule sits
+        // The author block below brings its own TURN_GAP_PX, so the pill sits
         // centred between the last message and the next name.
-        .pt(px(if compact { 8. } else { 14. }))
-        .pb(px(if compact { 2. } else { 8. }))
+        .pt(px(if compact { 8. } else { 12. }))
+        .pb(px(if compact { 2. } else { 6. }))
         .flex()
         .items_center()
-        .gap_3()
-        .child(hairline(border()))
+        .justify_center()
         .child(
             div()
                 .flex_shrink_0()
+                .px(px(12.))
+                .py(px(3.))
+                .rounded_full()
+                .bg(rgb(panel_alt_bg()))
                 .text_size(typography::caption())
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(text_secondary()))
+                .text_color(rgb(text_primary()))
                 .child(label.to_string()),
         )
-        .child(hairline(border()))
         .into_any_element()
 }
 

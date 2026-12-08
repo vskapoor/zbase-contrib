@@ -78,6 +78,11 @@ pub enum DemoScene {
     ThreadKeptOut,
     ThreadPanelSlack,
     ThreadKeyboard,
+    /// Slackbase: a message reached by keyboard, its floating bar showing
+    /// with the keyboard on "Reply in thread".
+    MessageBar,
+    /// Slackbase: the floating bar's More menu, opened by keyboard.
+    MessageBarMenu,
     Profile,
     Preferences,
     PreferencesCatchUp,
@@ -171,7 +176,7 @@ pub enum DemoScene {
 }
 
 impl DemoScene {
-    pub const ALL: [Self; 86] = [
+    pub const ALL: [Self; 88] = [
         Self::Chat,
         Self::ChatGrouped,
         Self::TeamDetails,
@@ -207,6 +212,8 @@ impl DemoScene {
         Self::ThreadKeptOut,
         Self::ThreadPanelSlack,
         Self::ThreadKeyboard,
+        Self::MessageBar,
+        Self::MessageBarMenu,
         Self::Profile,
         Self::Preferences,
         Self::PreferencesCatchUp,
@@ -297,6 +304,8 @@ impl DemoScene {
             Self::ThreadKeptOut => "thread-kept-out",
             Self::ThreadPanelSlack => "thread-panel-slack",
             Self::ThreadKeyboard => "thread-keyboard",
+            Self::MessageBar => "message-bar",
+            Self::MessageBarMenu => "message-bar-menu",
             Self::Profile => "profile",
             Self::Preferences => "preferences",
             Self::PreferencesCatchUp => "preferences-catch-up",

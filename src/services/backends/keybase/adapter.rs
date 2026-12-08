@@ -1412,16 +1412,21 @@ impl ChatBackend for KeybaseBackend {
             } => {
                 let conversation_id = canonical_conversation_id_from_provider_ref(&conversation);
                 let mut emitted = Vec::new();
+                // Slackbase: a refused or failed pin is reported, never silent.
                 let Some(raw_message_id) = provider_message_ref_to_message_id(&message)
                     .and_then(|value| value.0.parse::<i64>().ok())
                 else {
-                    return Ok(emitted);
+                    return Err(BackendError::OperationFailed("Invalid message ID".into()));
                 };
-                if let Some(raw_conversation_id) =
-                    provider_ref_to_conversation_id_bytes(&conversation)
-                    && let Some(path) = socket_path()
-                    && let Ok(runtime) = Builder::new_current_thread().enable_all().build()
-                {
+                let (Some(raw_conversation_id), Some(path)) = (
+                    provider_ref_to_conversation_id_bytes(&conversation),
+                    socket_path(),
+                ) else {
+                    return Err(BackendError::OperationFailed(
+                        "Keybase connection is unavailable".into(),
+                    ));
+                };
+                if let Ok(runtime) = Builder::new_current_thread().enable_all().build() {
                     let raw_for_pin = raw_conversation_id.clone();
                     let path_for_pin = path.clone();
                     let pin_result = runtime.block_on(async move {
@@ -1429,6 +1434,9 @@ impl ChatBackend for KeybaseBackend {
                         let mut client = KeybaseRpcClient::new(transport);
                         call_pin_message_local(&mut client, &raw_for_pin, raw_message_id).await
                     });
+                    if let Err(error) = &pin_result {
+                        return Err(BackendError::OperationFailed(error.to_string()));
+                    }
                     if pin_result.is_ok() {
                         let raw_for_inbox = raw_conversation_id.clone();
                         let path_for_inbox = path.clone();
@@ -1446,6 +1454,10 @@ impl ChatBackend for KeybaseBackend {
                             });
                         }
                     }
+                } else {
+                    return Err(BackendError::OperationFailed(
+                        "Keybase connection is unavailable".into(),
+                    ));
                 }
                 Ok(emitted)
             }
@@ -1456,11 +1468,15 @@ impl ChatBackend for KeybaseBackend {
             } => {
                 let conversation_id = canonical_conversation_id_from_provider_ref(&conversation);
                 let mut emitted = Vec::new();
-                if let Some(raw_conversation_id) =
-                    provider_ref_to_conversation_id_bytes(&conversation)
-                    && let Some(path) = socket_path()
-                    && let Ok(runtime) = Builder::new_current_thread().enable_all().build()
-                {
+                let (Some(raw_conversation_id), Some(path)) = (
+                    provider_ref_to_conversation_id_bytes(&conversation),
+                    socket_path(),
+                ) else {
+                    return Err(BackendError::OperationFailed(
+                        "Keybase connection is unavailable".into(),
+                    ));
+                };
+                if let Ok(runtime) = Builder::new_current_thread().enable_all().build() {
                     let raw_for_unpin = raw_conversation_id.clone();
                     let path_for_unpin = path.clone();
                     let unpin_result = runtime.block_on(async move {
@@ -1468,6 +1484,9 @@ impl ChatBackend for KeybaseBackend {
                         let mut client = KeybaseRpcClient::new(transport);
                         call_unpin_message_local(&mut client, &raw_for_unpin).await
                     });
+                    if let Err(error) = &unpin_result {
+                        return Err(BackendError::OperationFailed(error.to_string()));
+                    }
                     if unpin_result.is_ok() {
                         let raw_for_inbox = raw_conversation_id.clone();
                         let path_for_inbox = path.clone();
@@ -1485,6 +1504,10 @@ impl ChatBackend for KeybaseBackend {
                             });
                         }
                     }
+                } else {
+                    return Err(BackendError::OperationFailed(
+                        "Keybase connection is unavailable".into(),
+                    ));
                 }
                 Ok(emitted)
             }
@@ -10015,7 +10038,8 @@ fn team_roles_backend_event(
 
 fn team_role_kind_from_raw(role: i64) -> Option<TeamRoleKind> {
     match role {
-        0..=2 => Some(TeamRoleKind::Member),
+        0 | 1 => Some(TeamRoleKind::Reader),
+        2 => Some(TeamRoleKind::Member),
         3 => Some(TeamRoleKind::Admin),
         4 => Some(TeamRoleKind::Owner),
         5 => Some(TeamRoleKind::Bot),

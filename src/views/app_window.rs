@@ -435,6 +435,9 @@ pub struct AppWindow {
     catch_up: catch_up::CatchUpUi,
     hover_clear_seq: u64,
     hover_clear_pending: bool,
+    /// Slackbase: the message whose More menu a press outside just closed, so
+    /// the same press landing on More does not open it again.
+    message_menu_dismissed: Option<(MessageId, Instant)>,
     quick_switcher_query_seq: u64,
     quick_switcher_last_local_query: String,
     quick_switcher_last_local_matched_entry_indices: Arc<Vec<usize>>,
@@ -1172,6 +1175,7 @@ impl AppWindow {
             catch_up: catch_up::CatchUpUi::new(),
             hover_clear_seq: 0,
             hover_clear_pending: false,
+            message_menu_dismissed: None,
             quick_switcher_query_seq: 0,
             quick_switcher_last_local_query: String::new(),
             quick_switcher_last_local_matched_entry_indices: Arc::new(Vec::new()),
@@ -3904,6 +3908,26 @@ impl AppWindow {
                     Some(MessageId::new(demo::DEMO_THREAD_ROOT_ID));
                 self.reply_in_thread_action(&commands::ReplyInThread, window, cx);
             }
+            DemoScene::MessageBar | DemoScene::MessageBarMenu => {
+                // As a person would: Shift-Tab from the composer, Up to the
+                // thread's first message, Right to "Reply in thread" (and on to
+                // More, then Enter, for the menu).
+                self.models.timeline.highlighted_message_id =
+                    Some(MessageId::new(demo::DEMO_THREAD_ROOT_ID));
+                window.focus(&self.focus_handle, cx);
+                self.show_keyboard_message(MessageId::new(demo::DEMO_THREAD_ROOT_ID), cx);
+                let steps = if scene == DemoScene::MessageBarMenu {
+                    4
+                } else {
+                    2
+                };
+                for _ in 0..steps {
+                    self.step_message_bar(true, cx);
+                }
+                if scene == DemoScene::MessageBarMenu {
+                    self.confirm_message_bar(window, cx);
+                }
+            }
         }
         if matches!(
             scene,
@@ -5005,6 +5029,11 @@ impl AppWindow {
             self.models.timeline.conversation_id = conversation_id;
         }
         if conversation_changed {
+            // Slackbase: a message's bar and More menu belong to its own
+            // conversation; message numbers repeat across conversations.
+            self.models.timeline.message_menu = None;
+            self.models.timeline.bar_focus = None;
+            self.message_menu_dismissed = None;
             self.pending_older_scroll_anchor = None;
             self.pending_older_scroll_seq = None;
             self.suppress_next_timeline_bottom_snap = false;
@@ -5287,6 +5316,22 @@ impl AppWindow {
                             .is_none_or(|dismissed_id| dismissed_id != &pinned_item.id)
                     })
             });
+        // KB-S4: who may pin here, and which message is pinned (banner dismissed or not).
+        self.models.timeline.can_pin =
+            snapshot
+                .timeline
+                .conversation_id
+                .as_ref()
+                .is_some_and(|conversation_id| {
+                    crate::state::reducer::can_pin_in(snapshot, conversation_id)
+                });
+        self.models.timeline.pinned_message_id = snapshot
+            .timeline
+            .conversation_id
+            .as_ref()
+            .and_then(|conversation_id| snapshot.backend.conversation_pins.get(conversation_id))
+            .and_then(|pinned| pinned.items.first())
+            .and_then(|item| item.message_id().cloned());
         self.models.conversation.details = snapshot
             .timeline
             .conversation_id
@@ -9160,6 +9205,16 @@ impl AppWindow {
             self.clear_hovered_message_immediate(cx);
             return;
         }
+        // Slackbase: while a message's More menu is open, its bar stays put.
+        if self
+            .models
+            .timeline
+            .message_menu
+            .as_ref()
+            .is_some_and(|menu| menu.message_id != message_id || menu.is_thread != is_thread)
+        {
+            return;
+        }
         self.cancel_hover_clear();
         let mut needs_refresh = false;
         if self.models.overlay.sidebar_hover_tooltip.is_some() {
@@ -9172,6 +9227,8 @@ impl AppWindow {
         if message_changed {
             timeline.hovered_message_id = Some(message_id);
             timeline.hovered_message_is_thread = Some(is_thread);
+            // The keyboard's bar button belongs to the message it was on.
+            timeline.bar_focus = None;
             timeline.hovered_message_bounds = None;
             timeline.hovered_message_viewport_size = None;
             if self.models.overlay.reaction_hover_tooltip.is_some() {
@@ -9246,7 +9303,11 @@ impl AppWindow {
     }
 
     fn schedule_hover_clear(&mut self, cx: &mut Context<Self>) {
-        if self.models.timeline.hovered_message_id.is_none() || self.hover_clear_pending {
+        if self.models.timeline.hovered_message_id.is_none()
+            || self.hover_clear_pending
+            // Slackbase: the pointer leaving for the More menu keeps the bar.
+            || self.models.timeline.message_menu.is_some()
+        {
             return;
         }
         self.hover_clear_pending = true;
@@ -9273,6 +9334,12 @@ impl AppWindow {
     pub(crate) fn clear_hovered_message_immediate(&mut self, cx: &mut Context<Self>) {
         self.cancel_hover_clear();
         let mut needs_refresh = false;
+        // Slackbase: the bar's menu and keyboard place go with the bar.
+        if self.models.timeline.message_menu.take().is_some()
+            | self.models.timeline.bar_focus.take().is_some()
+        {
+            needs_refresh = true;
+        }
         if self.models.timeline.hovered_message_id.is_some() {
             self.models.timeline.hovered_message_id = None;
             self.models.timeline.hovered_message_is_thread = None;
@@ -9417,6 +9484,48 @@ impl AppWindow {
         self.models.add_recent_emoji_alias(recent_alias);
         self.persist_settings();
         self.refresh(cx);
+    }
+
+    /// KB-S4: "Pin to conversation", only ever on the person's own choice.
+    /// The reducer refuses it where Keybase would.
+    pub(crate) fn pin_message(&mut self, message_id: MessageId, cx: &mut Context<Self>) {
+        let Some(conversation_id) = self.app_store.snapshot().timeline.conversation_id.clone()
+        else {
+            return;
+        };
+        self.ensure_message_binding_for_active_conversation(&message_id);
+        self.dispatch_ui_action(UiAction::PinMessage {
+            conversation_id,
+            message_id,
+        });
+        self.refresh(cx);
+    }
+
+    /// KB-S4: "Unpin" on the pinned message, from the More menu or the banner.
+    pub(crate) fn unpin_message(&mut self, message_id: MessageId, cx: &mut Context<Self>) {
+        let Some(conversation_id) = self.app_store.snapshot().timeline.conversation_id.clone()
+        else {
+            return;
+        };
+        self.dispatch_ui_action(UiAction::UnpinMessage {
+            conversation_id,
+            message_id,
+        });
+        self.refresh(cx);
+    }
+
+    /// KB-S4: the banner's "Unpin", for the message the banner shows.
+    pub(crate) fn unpin_from_banner(&mut self, cx: &mut Context<Self>) {
+        let Some(message_id) = self
+            .models
+            .conversation
+            .pinned_message
+            .as_ref()
+            .and_then(|pinned| pinned.message_id().cloned())
+        else {
+            return;
+        };
+        self.unpin_message(message_id, cx);
     }
 
     /// "Delete" on a message that failed to send: drop the local copy.
@@ -10971,6 +11080,13 @@ impl AppWindow {
         } else if matches!(
             self.models.navigation.current,
             Route::Channel { .. } | Route::DirectMessage { .. }
+        ) && self.confirm_message_bar(window, cx)
+        {
+            // Slackbase: Enter pressed the bar button or menu item the
+            // keyboard is on.
+        } else if matches!(
+            self.models.navigation.current,
+            Route::Channel { .. } | Route::DirectMessage { .. }
         ) && let Some(message_id) = self.models.timeline.highlighted_message_id.clone()
         {
             self.open_thread(message_id, window, cx);
@@ -10999,8 +11115,19 @@ impl AppWindow {
             self.models.navigation.current,
             Route::Channel { .. } | Route::DirectMessage { .. }
         ) {
+            if self.step_message_menu(false, cx) {
+                return;
+            }
             self.models.move_timeline_highlight(-1);
-            self.refresh(cx);
+            self.show_highlighted_message(cx);
+        }
+    }
+
+    /// Slackbase: the message Up or Down moved to shows its bar, in view.
+    fn show_highlighted_message(&mut self, cx: &mut Context<Self>) {
+        match self.models.timeline.highlighted_message_id.clone() {
+            Some(message_id) => self.show_keyboard_message(message_id, cx),
+            None => self.refresh(cx),
         }
     }
 
@@ -11026,8 +11153,11 @@ impl AppWindow {
             self.models.navigation.current,
             Route::Channel { .. } | Route::DirectMessage { .. }
         ) {
+            if self.step_message_menu(true, cx) {
+                return;
+            }
             self.models.move_timeline_highlight(1);
-            self.refresh(cx);
+            self.show_highlighted_message(cx);
         }
     }
 
@@ -11266,6 +11396,16 @@ impl AppWindow {
             self.close_composer_format_menu(cx);
             return;
         }
+        // Slackbase: Escape closes the bar's More menu, then lets go of the
+        // bar button the keyboard is on, after the composer's own popups.
+        if self.models.timeline.message_menu.is_some() {
+            self.close_message_menu(false, cx);
+            return;
+        }
+        if self.models.timeline.bar_focus.take().is_some() {
+            self.refresh(cx);
+            return;
+        }
         let had_overlay = self.models.overlay.new_chat_open
             || self.models.overlay.quick_switcher_open
             || self.models.overlay.command_palette_open
@@ -11307,6 +11447,315 @@ impl AppWindow {
         cx: &mut Context<Self>,
     ) {
         self.clear_hovered_message_immediate(cx);
+    }
+
+    /// Slackbase: whether the keyboard may act on the conversation's messages:
+    /// a conversation is open and nothing sits on top of it.
+    fn message_keys_apply(&self) -> bool {
+        let overlay = &self.models.overlay;
+        let covered = self.bot_ui.form.is_some()
+            || overlay.file_upload_lightbox.is_some()
+            || overlay.quick_switcher_open
+            || overlay.new_chat_open
+            || overlay.command_palette_open
+            || overlay.emoji_picker_open
+            || overlay.fullscreen_image.is_some()
+            || overlay.active_modal.is_some();
+        !covered
+            && matches!(
+                self.models.navigation.current,
+                Route::Channel { .. } | Route::DirectMessage { .. }
+            )
+    }
+
+    /// Slackbase: Shift-Tab in the composer moves to the messages, on the
+    /// newest one (or the one already highlighted), and shows its bar.
+    fn focus_messages_action(
+        &mut self,
+        _: &commands::FocusMessages,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.message_keys_apply() || !self.composer_input.focus_handle(cx).is_focused(window) {
+            cx.propagate();
+            return;
+        }
+        if self.models.timeline.highlighted_message_id.is_none() {
+            self.models.move_timeline_highlight(0);
+        }
+        let Some(message_id) = self.models.timeline.highlighted_message_id.clone() else {
+            // No messages: stay in the composer.
+            return;
+        };
+        window.focus(&self.focus_handle, cx);
+        self.show_keyboard_message(message_id, cx);
+    }
+
+    /// Slackbase: Tab from the messages goes back to the composer.
+    fn focus_composer_action(
+        &mut self,
+        _: &commands::FocusComposer,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Only when the keyboard is on the messages themselves; anywhere else
+        // Tab keeps its own meaning (closing a dropdown, moving between fields).
+        if !self.message_keys_apply()
+            || self.models.timeline.message_menu.is_some()
+            || !self.keyboard_on_messages(window)
+        {
+            cx.propagate();
+            return;
+        }
+        self.models.timeline.bar_focus = None;
+        self.clear_hovered_message_immediate(cx);
+        self.restore_chat_focus(window, cx);
+    }
+
+    fn message_bar_next_action(
+        &mut self,
+        _: &commands::MessageBarNext,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.keyboard_on_messages(window) {
+            cx.propagate();
+            return;
+        }
+        self.step_message_bar(true, cx);
+    }
+
+    fn message_bar_previous_action(
+        &mut self,
+        _: &commands::MessageBarPrevious,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.keyboard_on_messages(window) {
+            cx.propagate();
+            return;
+        }
+        self.step_message_bar(false, cx);
+    }
+
+    /// Slackbase: a More menu whose message scrolled out of the conversation
+    /// is closed; nothing else would, and it holds every other message's bar.
+    fn close_offscreen_message_menu(&mut self) {
+        let Some(menu) = self.models.timeline.message_menu.as_ref() else {
+            return;
+        };
+        if menu.is_thread {
+            return;
+        }
+        let viewport = self.timeline_list_state.viewport_bounds();
+        if viewport.size.height <= px(0.) {
+            // Not laid out yet.
+            return;
+        }
+        let on_screen = self
+            .models
+            .timeline
+            .rows
+            .iter()
+            .position(|row| {
+                matches!(row, crate::models::timeline_model::TimelineRow::Message(row)
+                    if row.message.id == menu.message_id)
+            })
+            .and_then(|index| self.timeline_list_state.bounds_for_item(index))
+            .is_some_and(|bounds| {
+                bounds.bottom() > viewport.top() && bounds.top() < viewport.bottom()
+            });
+        if !on_screen {
+            self.models.timeline.message_menu = None;
+            self.models.timeline.hovered_message_id = None;
+        }
+    }
+
+    /// The keyboard is on the conversation's messages: the window's own focus,
+    /// not a field, list or control inside it, with a message highlighted.
+    fn keyboard_on_messages(&self, window: &Window) -> bool {
+        self.focus_handle.is_focused(window)
+            && self.models.timeline.highlighted_message_id.is_some()
+    }
+
+    /// Right and Left step along the highlighted message's bar; Left from the
+    /// first button leaves the bar.
+    fn step_message_bar(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let Some(message_id) = self.models.timeline.highlighted_message_id.clone() else {
+            cx.propagate();
+            return;
+        };
+        if !self.message_keys_apply() || self.models.timeline.message_menu.is_some() {
+            cx.propagate();
+            return;
+        }
+        let current = self.models.timeline.bar_focus;
+        let next = if !forward && current == Some(0) {
+            None
+        } else {
+            crate::models::timeline_model::step_choice(
+                current,
+                crate::models::timeline_model::MessageBarButton::ALL.len(),
+                forward,
+            )
+        };
+        self.show_keyboard_message(message_id, cx);
+        self.models.timeline.bar_focus = next;
+        self.refresh(cx);
+    }
+
+    /// Shows `message_id` as the keyboard's message: hovered, so its bar
+    /// appears, and scrolled into view. The bar starts with no button chosen.
+    pub(crate) fn show_keyboard_message(&mut self, message_id: MessageId, cx: &mut Context<Self>) {
+        self.close_message_menu(false, cx);
+        self.set_hovered_message(message_id.clone(), false, cx);
+        self.models.timeline.bar_focus = None;
+        if let Some(row_index) =
+            timeline_row_index_for_message(&self.models.timeline.rows, &message_id)
+        {
+            self.timeline_list_state.scroll_to_reveal_item(row_index);
+        }
+        self.refresh(cx);
+    }
+
+    /// Slackbase: one button of a message's floating bar, by click or keyboard.
+    pub(crate) fn activate_message_bar_button(
+        &mut self,
+        button: crate::models::timeline_model::MessageBarButton,
+        message_id: MessageId,
+        is_thread: bool,
+        menu_items: Vec<crate::models::timeline_model::MessageMenuItem>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::models::timeline_model::{MessageBarButton, MessageMenu};
+        match button {
+            MessageBarButton::More => {
+                let open_here = self
+                    .models
+                    .timeline
+                    .message_menu
+                    .as_ref()
+                    .is_some_and(|menu| {
+                        menu.message_id == message_id && menu.is_thread == is_thread
+                    });
+                let just_dismissed =
+                    self.message_menu_dismissed
+                        .take()
+                        .is_some_and(|(dismissed, at)| {
+                            dismissed == message_id && at.elapsed() < Duration::from_millis(500)
+                        });
+                if open_here {
+                    self.close_message_menu(false, cx);
+                } else if just_dismissed {
+                    // The press that closed the menu was on More itself.
+                } else {
+                    self.cancel_hover_clear();
+                    // Opened by keyboard, the menu starts on its first item.
+                    let by_keyboard = self.models.timeline.bar_focus.is_some();
+                    self.models.timeline.message_menu = Some(MessageMenu {
+                        message_id,
+                        is_thread,
+                        items: menu_items,
+                        highlighted: by_keyboard.then_some(0),
+                    });
+                }
+                self.refresh(cx);
+            }
+            MessageBarButton::React => {
+                self.clear_hovered_message_immediate(cx);
+                self.react_to_message(message_id, cx);
+            }
+            MessageBarButton::Reply => {
+                self.clear_hovered_message_immediate(cx);
+                self.open_thread(message_id, window, cx);
+            }
+            MessageBarButton::Share => {
+                self.clear_hovered_message_immediate(cx);
+                self.copy_message_link(message_id, cx);
+            }
+        }
+    }
+
+    /// Slackbase: one item of the bar's More menu.
+    pub(crate) fn activate_message_menu_item(
+        &mut self,
+        item: crate::models::timeline_model::MessageMenuItem,
+        message_id: MessageId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::models::timeline_model::MessageMenuItem;
+        self.models.timeline.message_menu = None;
+        self.clear_hovered_message_immediate(cx);
+        match item {
+            MessageMenuItem::CopyText => self.copy_message_text(message_id, cx),
+            MessageMenuItem::Pin => self.pin_message(message_id, cx),
+            MessageMenuItem::Unpin => self.unpin_message(message_id, cx),
+            MessageMenuItem::Edit => self.edit_message(message_id, window, cx),
+            MessageMenuItem::Delete => self.delete_message(message_id, cx),
+        }
+    }
+
+    /// Closes the bar's More menu; `dismissed` when a press outside it did.
+    pub(crate) fn close_message_menu(&mut self, dismissed: bool, cx: &mut Context<Self>) {
+        let Some(menu) = self.models.timeline.message_menu.take() else {
+            return;
+        };
+        if dismissed {
+            self.message_menu_dismissed = Some((menu.message_id, Instant::now()));
+        }
+        self.refresh(cx);
+    }
+
+    /// Up and Down inside the open More menu. Returns false when no menu is open.
+    fn step_message_menu(&mut self, forward: bool, cx: &mut Context<Self>) -> bool {
+        let Some(menu) = self.models.timeline.message_menu.as_mut() else {
+            return false;
+        };
+        menu.highlighted =
+            crate::models::timeline_model::step_choice(menu.highlighted, menu.items.len(), forward);
+        self.refresh(cx);
+        true
+    }
+
+    /// Enter on the keyboard's bar button or menu item. Returns false when the
+    /// keyboard is on neither, so Enter keeps its own meaning.
+    fn confirm_message_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if let Some(menu) = self.models.timeline.message_menu.clone() {
+            // A menu opened by mouse has no item chosen yet: Enter keeps its meaning.
+            let Some(item) = menu.highlighted.and_then(|index| menu.items.get(index)) else {
+                return false;
+            };
+            self.activate_message_menu_item(*item, menu.message_id, window, cx);
+            return true;
+        }
+        let Some(index) = self.models.timeline.bar_focus else {
+            return false;
+        };
+        let Some(message_id) = self.models.timeline.highlighted_message_id.clone() else {
+            return false;
+        };
+        let Some(button) = crate::models::timeline_model::MessageBarButton::ALL.get(index) else {
+            return false;
+        };
+        let facts = self
+            .models
+            .timeline
+            .rows
+            .iter()
+            .find_map(|row| match row {
+                crate::models::timeline_model::TimelineRow::Message(row)
+                    if row.message.id == message_id =>
+                {
+                    Some(self.models.timeline.menu_facts(&row.message, false))
+                }
+                _ => None,
+            })
+            .unwrap_or_default();
+        let items = crate::models::timeline_model::MessageMenuItem::for_message(facts);
+        self.activate_message_bar_button(*button, message_id, false, items, window, cx);
+        true
     }
 }
 
@@ -11405,6 +11854,7 @@ fn threads_inbox_affected_by(event: &BackendEvent) -> bool {
 impl Render for AppWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let render_t0 = Instant::now();
+        self.close_offscreen_message_menu();
         if let Some(root_id) = self.pending_open_thread.take() {
             self.open_thread_showing(root_id, window, cx);
         }
@@ -11666,6 +12116,10 @@ impl Render for AppWindow {
                     .on_action(cx.listener(Self::toggle_benchmark_capture_action))
                     .on_action(cx.listener(Self::dismiss_overlays_action))
                     .on_action(cx.listener(Self::dismiss_hover_toolbar_action))
+                    .on_action(cx.listener(Self::focus_messages_action))
+                    .on_action(cx.listener(Self::focus_composer_action))
+                    .on_action(cx.listener(Self::message_bar_next_action))
+                    .on_action(cx.listener(Self::message_bar_previous_action))
                     .on_action(cx.listener(Self::open_url_action))
                     .on_action(cx.listener(Self::format_bold_action))
                     .on_action(cx.listener(Self::format_italic_action))

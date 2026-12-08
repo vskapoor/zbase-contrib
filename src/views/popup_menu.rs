@@ -69,6 +69,19 @@ pub fn popup_menu(
     entries: Vec<PopupMenuEntry>,
     on_dismiss: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
+    popup_menu_highlighted(id, min_width, entries, None, on_dismiss)
+}
+
+/// [`popup_menu`] with the item the keyboard is on filled as if hovered.
+/// `highlighted` counts items only, not separators.
+pub fn popup_menu_highlighted(
+    id: &'static str,
+    min_width: f32,
+    entries: Vec<PopupMenuEntry>,
+    highlighted: Option<usize>,
+    on_dismiss: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let mut item_index = 0usize;
     let has_checks = entries.iter().any(|entry| {
         matches!(
             entry,
@@ -107,8 +120,14 @@ pub fn popup_menu(
                     shortcut,
                     on_click,
                 } => {
+                    let keyboard_on = highlighted == Some(item_index);
+                    item_index += 1;
                     div()
                         .id(SharedString::from(format!("{id}-item-{index}")))
+                        .when(keyboard_on, |item| {
+                            item.bg(tint(text_primary(), 0.08))
+                                .shadow(vec![crate::views::focus_ring_inset()])
+                        })
                         .min_h(typography::font_px(ITEM_HEIGHT_PX))
                         .pl(px(if has_checks { 4. } else { 10. }))
                         .pr(px(10.))

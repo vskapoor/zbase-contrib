@@ -139,6 +139,31 @@ pub fn install(cx: &mut App) {
         // G3 (E6): Slack's T opens the highlighted message's thread. Never while
         // a text field has focus, so typing "t" anywhere still types it.
         KeyBinding::new("t", commands::ReplyInThread, Some(REPLY_IN_THREAD_CONTEXT)),
+        // Slackbase: the floating message bar by keyboard. Shift-Tab leaves the
+        // composer for the messages (Up and Down move between them); Right and
+        // Left step along the highlighted message's bar, Enter presses, Escape
+        // lets go, and Tab goes back to the composer. Only with no text field
+        // focused, so arrows and Tab keep their meaning while typing.
+        KeyBinding::new(
+            "shift-tab",
+            commands::FocusMessages,
+            Some("MultilineTextField"),
+        ),
+        KeyBinding::new(
+            "tab",
+            commands::FocusComposer,
+            Some(REPLY_IN_THREAD_CONTEXT),
+        ),
+        KeyBinding::new(
+            "right",
+            commands::MessageBarNext,
+            Some(REPLY_IN_THREAD_CONTEXT),
+        ),
+        KeyBinding::new(
+            "left",
+            commands::MessageBarPrevious,
+            Some(REPLY_IN_THREAD_CONTEXT),
+        ),
         KeyBinding::new(
             "tab",
             commands::AcceptAutocomplete,
@@ -598,6 +623,86 @@ mod reply_in_thread_key_tests {
     #[test]
     fn t_does_nothing_outside_the_main_window() {
         assert!(!matches(&["SettingsWindow"]));
+    }
+}
+
+#[cfg(test)]
+mod message_bar_key_tests {
+    use crate::app::commands::{
+        FocusComposer, FocusMessages, MessageBarNext, MessageBarPrevious, NarrowRightPane,
+        WidenRightPane,
+    };
+    use crate::views::pane_width::PANE_EDGE_KEY_CONTEXT;
+    use gpui_kit::{Action, KeyContext, Keystroke, TestAppContext};
+
+    /// Slackbase: the floating message bar by keyboard. Shift-Tab leaves the
+    /// composer for the messages; Left, Right and Tab act on the messages only
+    /// while no text field is focused, so typing keeps every key; the right
+    /// panel's focused edge keeps its own arrows.
+    #[gpui_kit::test]
+    fn bar_keys_act_on_messages_and_never_inside_text_fields(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            super::install(cx);
+            let keymap = cx.key_bindings();
+            let keymap = keymap.borrow();
+            let stack = |names: &[&str]| -> Vec<KeyContext> {
+                names
+                    .iter()
+                    .map(|name| KeyContext::parse(name).unwrap())
+                    .collect()
+            };
+            let resolve = |keys: &'static str, contexts: &[KeyContext]| {
+                let (bindings, _) =
+                    keymap.bindings_for_input(&[Keystroke::parse(keys).unwrap()], contexts);
+                bindings
+                    .first()
+                    .map(|binding| binding.action().boxed_clone())
+            };
+            let is = |keys: &'static str, names: &[&str], action: &dyn Action| {
+                resolve(keys, &stack(names)).is_some_and(|found| found.partial_eq(action))
+            };
+
+            // The messages (main window, no field focused).
+            assert!(is("right", &["Workspace"], &MessageBarNext));
+            assert!(is("left", &["Workspace"], &MessageBarPrevious));
+            assert!(is("tab", &["Workspace"], &FocusComposer));
+            // From the composer.
+            assert!(is(
+                "shift-tab",
+                &["Workspace", "MultilineTextField"],
+                &FocusMessages
+            ));
+
+            // Never while typing in any field.
+            for field in [
+                "TextField",
+                "MultilineTextField",
+                "QuickSwitcherTextField",
+                "FindInChatTextField",
+            ] {
+                let names = ["Workspace", field];
+                for (keys, action) in [
+                    ("right", &MessageBarNext as &dyn Action),
+                    ("left", &MessageBarPrevious),
+                    ("tab", &FocusComposer),
+                ] {
+                    assert!(!is(keys, &names, action), "{field}: {keys}");
+                }
+            }
+            // Selected message text keeps its own arrows.
+            assert!(!is(
+                "right",
+                &["Workspace", "SelectableText"],
+                &MessageBarNext
+            ));
+            // The right panel's focused edge keeps Left and Right.
+            let edge = ["Workspace", PANE_EDGE_KEY_CONTEXT];
+            assert!(is("left", &edge, &WidenRightPane));
+            assert!(is("right", &edge, &NarrowRightPane));
+            // Not in the Settings window.
+            assert!(resolve("right", &stack(&["SettingsWindow"])).is_none());
+        });
     }
 }
 

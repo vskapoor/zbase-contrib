@@ -85,9 +85,19 @@ pub struct MessageReactionsForMessage {
 pub enum TeamRoleKind {
     Bot,
     RestrictedBot,
+    /// Keybase's reader role (or no role): can read but not, for example, pin.
+    Reader,
+    /// Keybase's writer role.
     Member,
     Admin,
     Owner,
+}
+
+impl TeamRoleKind {
+    /// Keybase's own rule for pinning in a team: writer or above.
+    pub fn can_pin_messages(self) -> bool {
+        matches!(self, Self::Member | Self::Admin | Self::Owner)
+    }
 }
 
 #[derive(Clone, Debug)]

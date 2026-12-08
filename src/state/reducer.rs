@@ -1,5 +1,8 @@
 mod channel_membership;
+mod pins;
 mod team_details;
+
+pub use pins::can_pin_in;
 
 use crate::domain::{
     affinity::Affinity,
@@ -724,6 +727,14 @@ fn reduce_ui_action(state: &mut UiState, action: UiAction) -> ReducerOutput {
                 })],
             }
         }
+        UiAction::PinMessage {
+            conversation_id,
+            message_id,
+        } => pins::pin_message(state, conversation_id, message_id),
+        UiAction::UnpinMessage {
+            conversation_id,
+            message_id,
+        } => pins::unpin_message(state, conversation_id, message_id),
         UiAction::StartCall { conversation_id } => ReducerOutput {
             effects: vec![Effect::Backend(BackendCommand::StartCall {
                 op_id: next_op_id(state, "call"),
@@ -2473,6 +2484,20 @@ fn reduce_command_failure(
         }
         BackendCommand::ReactToMessage { op_id, .. } => {
             return reduce_backend_event(state, BackendEvent::ReactionFailed { op_id, error });
+        }
+        BackendCommand::PinMessage { .. } => {
+            state
+                .notifications
+                .toasts
+                .push(pins::PIN_FAILED.to_string());
+            return ReducerOutput::default();
+        }
+        BackendCommand::UnpinMessage { .. } => {
+            state
+                .notifications
+                .toasts
+                .push(pins::UNPIN_FAILED.to_string());
+            return ReducerOutput::default();
         }
         BackendCommand::LoadBootstrap { .. } | BackendCommand::ConnectAccount { .. } => {
             state.app.boot_phase = BootPhase::Degraded;

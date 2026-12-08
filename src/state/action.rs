@@ -120,6 +120,18 @@ pub enum UiAction {
         message_id: MessageId,
         emoji: String,
     },
+    /// Slackbase (KB-S4): the person chose "Pin to conversation".
+    PinMessage {
+        conversation_id: ConversationId,
+        message_id: MessageId,
+    },
+    /// Slackbase (KB-S4): the person chose "Unpin", in the menu or the banner.
+    UnpinMessage {
+        conversation_id: ConversationId,
+        /// The pinned message the person chose to unpin; refused if another
+        /// message has been pinned since.
+        message_id: MessageId,
+    },
     StartCall {
         conversation_id: ConversationId,
     },

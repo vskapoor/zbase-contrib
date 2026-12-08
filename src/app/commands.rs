@@ -56,6 +56,13 @@ actions!(
         ToggleBenchmarkCapture,
         DismissOverlays,
         DismissHoverToolbar,
+        // Slackbase: the floating message bar by keyboard. Shift-Tab from the
+        // composer moves to the messages; Left and Right step along the bar of
+        // the highlighted message; Tab goes back to the composer.
+        FocusMessages,
+        FocusComposer,
+        MessageBarNext,
+        MessageBarPrevious,
         EditLastMessage,
         CancelEdit,
         ToggleSplashScreen,

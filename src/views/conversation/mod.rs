@@ -140,7 +140,7 @@ impl ConversationView {
                 container.child(banner)
             })
             .when_some(conversation.pinned_message.as_ref(), |container, pinned| {
-                container.child(Self::render_pinned_banner(pinned, cx))
+                container.child(Self::render_pinned_banner(pinned, timeline.can_pin, cx))
             })
             .when(find_in_chat.open, |container| {
                 container.child(Self::render_find_bar(find_in_chat, find_in_chat_input, cx))
@@ -340,7 +340,11 @@ impl ConversationView {
             .into_any_element()
     }
 
-    fn render_pinned_banner(pinned: &PinnedItem, cx: &mut Context<AppWindow>) -> AnyElement {
+    fn render_pinned_banner(
+        pinned: &PinnedItem,
+        can_unpin: bool,
+        cx: &mut Context<AppWindow>,
+    ) -> AnyElement {
         let preview_text = pinned
             .preview
             .as_ref()
@@ -382,6 +386,26 @@ impl ConversationView {
                             .child(div().text_size(typography::caption()).child("Unavailable"))
                     }),
             )
+            // KB-S4: Unpin takes it off the banner for everyone; only offered
+            // to people Keybase allows to pin. Dismiss (×) only hides it for you.
+            .when(can_unpin, |banner| {
+                banner.child(
+                    div()
+                        .id("conversation-pinned-banner-unpin")
+                        .flex_none()
+                        .px_2()
+                        .py_0p5()
+                        .rounded_full()
+                        .text_size(typography::caption())
+                        .text_color(rgb(text_primary()))
+                        .hover(|s| s.bg(subtle_surface()))
+                        .tooltip(TextTooltip::single_line("Unpin for everyone".to_string()))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.unpin_from_banner(cx);
+                        }))
+                        .child("Unpin"),
+                )
+            })
             .child(
                 div()
                     .id("conversation-pinned-banner-dismiss")
@@ -420,6 +444,11 @@ fn compact_pinned_preview_text(raw: &str) -> String {
     }
     preview
 }
+
+/// Slackbase: the conversation's name in the header, larger and bold.
+const HEADER_TITLE_PX: f32 = 21.;
+/// Side of the team or person mark beside the name.
+const HEADER_MARK_PX: f32 = 40.;
 
 /// One trailing header action: a 28px icon button, optionally with a count.
 struct HeaderAction {
@@ -530,9 +559,9 @@ impl ConversationHeader {
                     .max_w_full()
                     .child(
                         div()
-                            .text_size(typography::font_px(17.))
-                            .line_height(typography::font_px(22.))
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_size(typography::font_px(HEADER_TITLE_PX))
+                            .line_height(typography::font_px(26.))
+                            .font_weight(FontWeight::BOLD)
                             .text_color(rgb(text_primary()))
                             .min_w(px(0.))
                             .truncate()
@@ -542,15 +571,20 @@ impl ConversationHeader {
                         row.child(chevron_down_icon(text_secondary()))
                     }),
             )
+            // Slackbase: the topic (or presence) as a pill under the title.
             .when_some(subtitle, |block, subtitle| {
                 block.child(
-                    div().flex().min_w(px(0.)).max_w_full().child(
+                    div().flex().min_w(px(0.)).max_w_full().mt(px(4.)).child(
                         div()
                             .min_w(px(0.))
                             .max_w_full()
+                            .px(px(10.))
+                            .py(px(2.))
+                            .rounded_full()
+                            .bg(rgb(crate::views::panel_alt_bg()))
                             .text_size(typography::font_px(12.))
                             .line_height(typography::font_px(16.))
-                            .text_color(rgb(text_secondary()))
+                            .text_color(rgb(text_primary()))
                             .whitespace_normal()
                             .line_clamp(1)
                             .text_ellipsis()
@@ -637,16 +671,16 @@ impl ConversationHeader {
             catch_up_available,
         );
 
+        // Slackbase: a taller header with no rule under it.
         div()
-            .min_h(typography::font_px(56.))
+            .min_h(typography::font_px(72.))
             .flex_shrink_0()
-            .px_4()
+            .px(px(20.))
+            .py(px(12.))
             .flex()
             .items_center()
             .justify_between()
             .gap_3()
-            .border_b_1()
-            .border_color(shell_border())
             .child(title_row)
             .child(
                 div()
@@ -726,7 +760,9 @@ impl ConversationHeader {
             active,
             pane,
         } = action;
-        let color = if active {
+        // Slackbase: the member count reads as a pill, in full ink.
+        let pill = count.is_some();
+        let color = if active || pill {
             text_primary()
         } else {
             text_secondary()
@@ -735,8 +771,14 @@ impl ConversationHeader {
             .id(id)
             .h(px(28.))
             .min_w(px(28.))
-            .when(count.is_some(), |button| button.px(px(6.)))
-            .rounded(px(6.))
+            .when(pill, |button| {
+                button
+                    .px(px(10.))
+                    .mr(px(4.))
+                    .border_1()
+                    .border_color(rgb(crate::views::field_border()))
+            })
+            .rounded(px(if pill { 14. } else { 6. }))
             .flex()
             .items_center()
             .justify_center()
@@ -789,8 +831,11 @@ impl ConversationHeader {
                     .as_ref()
                     .map(|group| group.display_name.as_str())
                     .unwrap_or(conversation.summary.title.as_str());
-                let badge =
-                    Avatar::render_team(team_name, conversation.avatar_asset.as_deref(), 32.);
+                let badge = Avatar::render_team(
+                    team_name,
+                    conversation.avatar_asset.as_deref(),
+                    HEADER_MARK_PX,
+                );
                 if let Some(team) = conversation.summary.group.clone() {
                     div()
                         .id("chat-header-team-details")
@@ -810,7 +855,7 @@ impl ConversationHeader {
                 Avatar::render_participants_on(
                     &conversation.participant_avatars,
                     &conversation.summary.title,
-                    32.,
+                    HEADER_MARK_PX,
                     content_surface(),
                 )
             }
