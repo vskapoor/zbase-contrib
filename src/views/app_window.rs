@@ -90,7 +90,9 @@ use crate::{
         sidebar::{
             Sidebar, SidebarChrome, SidebarHandles, SidebarHost, SidebarMenu, SidebarRowHost,
         },
-        subtle_surface, text_primary, text_secondary, tint, with_theme, with_window_active,
+        subtle_surface, text_primary, text_secondary, tint,
+        video_preview_cache::VideoPreviewCache,
+        with_theme, with_window_active,
     },
 };
 use gpui_kit::prelude::FluentBuilder;
@@ -131,7 +133,15 @@ const QUICK_SWITCHER_REMOTE_MIN_QUERY_CHARS: usize = 2;
 const QUICK_SWITCHER_CORPUS_REBUILD_COALESCE: Duration = Duration::from_millis(180);
 const TEXT_INPUT_SYNC_DEFER_WINDOW: Duration = Duration::from_millis(280);
 const MARK_READ_THROTTLE: Duration = Duration::from_millis(1200);
-const MAX_VIDEO_RENDER_CACHE_ENTRIES: usize = 8;
+/// Decoded GIF/video previews kept at once; more only while more than this are
+/// on screen together (see [`VideoPreviewCache`]).
+const MAX_VIDEO_PREVIEWS: usize = 1;
+/// Rows past each edge of the timeline viewport whose videos are decoded ahead,
+/// so a GIF is usually moving by the time it scrolls into view.
+const VIDEO_PREVIEW_ROW_MARGIN: usize = 2;
+/// Search results have no viewport to consult; the first this many video
+/// results animate while search is showing, as many as the old cache held.
+const SEARCH_VIDEO_PREVIEW_LIMIT: usize = 8;
 const MAX_BACKEND_EVENTS_PER_DRAIN: usize = 48;
 const NON_TEXT_PLACEHOLDER_BODY: &str = "<non-text message>";
 /// Members or emoji in the inline autocomplete list; it scrolls past the
@@ -402,8 +412,7 @@ pub struct AppWindow {
     perf_exit_on_stop: bool,
     sync_cache: SyncCache,
     pending_backend_events: VecDeque<BackendEvent>,
-    video_render_cache: HashMap<String, Arc<RenderImage>>,
-    video_cache_order: VecDeque<String>,
+    video_render_cache: VideoPreviewCache,
     video_pending_urls: HashSet<String>,
     video_result_sender: Sender<VideoDecodeOutcome>,
     video_result_receiver: Receiver<VideoDecodeOutcome>,
@@ -1142,8 +1151,7 @@ impl AppWindow {
             perf_exit_on_stop: env_flag(ENV_BENCH_EXIT_ON_STOP),
             sync_cache: SyncCache::default(),
             pending_backend_events: VecDeque::new(),
-            video_render_cache: HashMap::new(),
-            video_cache_order: VecDeque::new(),
+            video_render_cache: VideoPreviewCache::new(MAX_VIDEO_PREVIEWS),
             video_pending_urls: HashSet::new(),
             video_result_sender,
             video_result_receiver,
@@ -1684,6 +1692,7 @@ impl AppWindow {
         let mut needs_catch_up_refresh = events.len() != before_catch_up;
         needs_catch_up_refresh |= self.drain_catch_up(cx);
         let mut needs_refresh = self.drain_video_decode_results(cx);
+        self.sync_video_previews_on_screen(cx);
         needs_refresh |= self.drain_og_fetch_results();
         if self.giphy.drain() {
             needs_refresh = true;
@@ -2094,59 +2103,136 @@ impl AppWindow {
         while let Ok(outcome) = self.video_result_receiver.try_recv() {
             self.video_pending_urls.remove(&outcome.cache_key);
             if let Some(render_image) = outcome.render_image {
-                released
-                    .extend(self.insert_video_render_cache_entry(outcome.cache_key, render_image));
+                released.extend(
+                    self.video_render_cache
+                        .insert(outcome.cache_key, render_image),
+                );
                 changed = true;
+            } else {
+                self.video_render_cache.mark_failed(outcome.cache_key);
             }
         }
-        if !released.is_empty() {
-            // A decoded video keeps one atlas tile per painted frame. Dropping
-            // the cache entry alone frees only the CPU frames; the tiles stay
-            // in every window's sprite atlas until removed. Deferred so no
-            // window is mid-update and every atlas is reachable.
-            cx.defer(move |cx| {
-                for image in released {
-                    cx.drop_image(image, None);
-                }
-            });
-        }
+        release_video_previews(released, cx);
         changed
     }
 
-    /// Caches a decoded video and returns the images it displaced (an older
-    /// decode of the same key, or the least recently added entries past the
-    /// cap), whose atlas tiles the caller must release.
-    fn insert_video_render_cache_entry(
-        &mut self,
-        cache_key: String,
-        render_image: Arc<RenderImage>,
-    ) -> Vec<Arc<RenderImage>> {
-        insert_bounded_video_render(
-            &mut self.video_render_cache,
-            &mut self.video_cache_order,
-            &mut self.video_pending_urls,
-            cache_key,
-            render_image,
-            MAX_VIDEO_RENDER_CACHE_ENTRIES,
-        )
-    }
-
-    fn schedule_video_preview_decodes_for_messages(&mut self, messages: &[MessageRecord]) {
-        for message in messages {
-            self.schedule_video_preview_decodes_for_previews(&message.link_previews);
+    /// Keeps decoded GIF/video previews for what is on screen: decodes the
+    /// ones newly in view (or about to be) and lets the cache drop those long
+    /// out of view. Runs on every backend poll, so scrolling is picked up
+    /// within one poll interval.
+    fn sync_video_previews_on_screen(&mut self, cx: &mut Context<Self>) {
+        let (wanted, timeline_known) = self.video_previews_on_screen();
+        let mut keys: HashSet<String> = wanted.iter().map(|(key, _)| key.clone()).collect();
+        if !timeline_known {
+            // The timeline is between layouts, so what it shows is unknown:
+            // keep what was on screen rather than let shown previews go.
+            keys.extend(self.video_render_cache.on_screen().iter().cloned());
+        }
+        let released = self.video_render_cache.set_on_screen(keys);
+        release_video_previews(released, cx);
+        for (cache_key, video_url) in wanted {
+            if !self.video_render_cache.needs_decode(&cache_key)
+                || !self.video_pending_urls.insert(cache_key.clone())
+            {
+                continue;
+            }
+            spawn_video_preview_decode(cache_key, video_url, self.video_result_sender.clone());
         }
     }
 
-    fn schedule_video_preview_decodes_for_search_results(&mut self) {
-        let previews = self
-            .models
-            .search
-            .results
+    /// Whether the open thread's root or any reply has a video preview, so the
+    /// thread rows are only built (they copy every message) when it matters.
+    fn thread_has_video_preview(&self) -> bool {
+        let has_video =
+            |message: &MessageRecord| message.link_previews.iter().any(|preview| preview.is_video);
+        self.models.thread_pane.replies.iter().any(has_video)
+            || self.thread_root_message().is_some_and(has_video)
+    }
+
+    /// The open thread's first message, from the loaded timeline.
+    fn thread_root_message(&self) -> Option<&MessageRecord> {
+        let root_id = self.models.thread_pane.root_message_id.as_ref()?;
+        self.models.timeline.rows.iter().find_map(|row| match row {
+            crate::models::timeline_model::TimelineRow::Message(row)
+                if &row.message.id == root_id =>
+            {
+                Some(&row.message)
+            }
+            _ => None,
+        })
+    }
+
+    /// Video previews (cache key, URL) on screen now: the timeline rows in its
+    /// viewport plus a small margin, the thread panel's visible replies, or the
+    /// leading search results while search is showing. The flag is false
+    /// while the conversation's timeline has rows it has not laid out yet, so
+    /// which of its previews are on screen is unknown.
+    fn video_previews_on_screen(&self) -> (Vec<(String, String)>, bool) {
+        let mut previews: Vec<LinkPreview> = Vec::new();
+        let mut timeline_known = true;
+        let route = &self.models.navigation.current;
+        if matches!(route, Route::Search { .. }) {
+            previews.extend(
+                self.models
+                    .search
+                    .results
+                    .iter()
+                    .flat_map(|result| result.message.link_previews.iter())
+                    .filter(|preview| preview.is_video)
+                    .take(SEARCH_VIDEO_PREVIEW_LIMIT)
+                    .cloned(),
+            );
+        } else if matches!(route, Route::Channel { .. } | Route::DirectMessage { .. }) {
+            let rows = &self.models.timeline.rows;
+            let visible = visible_list_rows(
+                &self.timeline_list_state,
+                rows.len(),
+                VIDEO_PREVIEW_ROW_MARGIN,
+            );
+            if !rows.is_empty()
+                && (visible.is_empty() || self.timeline_list_state.item_count() != rows.len())
+            {
+                timeline_known = false;
+            } else {
+                for row in &rows[visible] {
+                    if let crate::models::timeline_model::TimelineRow::Message(row) = row {
+                        previews.extend(row.message.link_previews.iter().cloned());
+                    }
+                }
+            }
+        }
+        if self.models.thread_pane.open
+            && let Some(root) = self.thread_root_message()
+        {
+            // The thread's first message heads the panel.
+            previews.extend(root.link_previews.iter().cloned());
+        }
+        if self.models.thread_pane.open && self.thread_has_video_preview() {
+            let thread_rows = crate::views::right_pane::build_thread_message_rows(
+                &self.models.thread_pane,
+                &self.models.timeline,
+            );
+            let viewport = self.thread_scroll.bounds();
+            let offset = self.thread_scroll.offset().y;
+            for (index, row) in thread_rows.iter().enumerate() {
+                let Some(bounds) = self.thread_scroll.bounds_for_item(index) else {
+                    continue;
+                };
+                if bounds.bottom() + offset > viewport.top()
+                    && bounds.top() + offset < viewport.bottom()
+                {
+                    previews.extend(row.message.link_previews.iter().cloned());
+                }
+            }
+        }
+        let mut seen = HashSet::new();
+        let wanted = previews
             .iter()
-            .flat_map(|result| result.message.link_previews.iter())
-            .cloned()
-            .collect::<Vec<_>>();
-        self.schedule_video_preview_decodes_for_previews(&previews);
+            .filter_map(link_preview_video_url)
+            .map(|url| (video_preview_cache_key(&url), url))
+            .filter(|(key, _)| seen.insert(key.clone()))
+            .collect();
+        (wanted, timeline_known)
     }
 
     fn drain_og_fetch_results(&mut self) -> bool {
@@ -2596,24 +2682,6 @@ impl AppWindow {
                 }
                 self.og_service.schedule_fetch(url, &self.og_result_sender);
             }
-        }
-    }
-
-    fn schedule_video_preview_decodes_for_previews(&mut self, previews: &[LinkPreview]) {
-        for preview in previews {
-            if !preview.is_video {
-                continue;
-            }
-            let Some(video_url) = link_preview_video_url(preview) else {
-                continue;
-            };
-            let cache_key = video_preview_cache_key(&video_url);
-            if self.video_render_cache.contains_key(&cache_key)
-                || !self.video_pending_urls.insert(cache_key.clone())
-            {
-                continue;
-            }
-            spawn_video_preview_decode(cache_key, video_url, self.video_result_sender.clone());
         }
     }
 
@@ -5535,8 +5603,6 @@ impl AppWindow {
         {
             self.timeline_row_render_cache.invalidate();
         }
-        self.schedule_video_preview_decodes_for_messages(&timeline_messages);
-        self.schedule_video_preview_decodes_for_search_results();
         self.schedule_og_fetches_for_messages(&timeline_messages);
         self.schedule_og_fetches_for_messages(&self.models.thread_pane.replies.clone());
         // Thread replies were just replaced by store copies without quotes.
@@ -6986,7 +7052,7 @@ impl AppWindow {
                 &mut self.timeline_row_render_cache,
                 find_query,
                 self.models.settings.density == crate::models::settings_model::Density::Compact,
-                &self.video_render_cache,
+                self.video_render_cache.entries(),
                 &mut self.code_highlight_cache,
                 &mut self.selectable_texts,
                 cx,
@@ -11482,7 +11548,7 @@ impl Render for AppWindow {
                         &self.models.search,
                         &self.models.timeline,
                         self.files_pane_state(&self.models.timeline.conversation_id),
-                        &self.video_render_cache,
+                        self.video_render_cache.entries(),
                         &mut self.code_highlight_cache,
                         &mut self.selectable_texts,
                         &self.thread_input,
@@ -11730,7 +11796,7 @@ impl Render for AppWindow {
                         let el = MainPanelHost.render(
                             &self.models,
                             closing_main_width,
-                            &self.video_render_cache,
+                            self.video_render_cache.entries(),
                             &self.search_input,
                             &search_contexts,
                             search_input_focused,
@@ -13593,37 +13659,33 @@ pub(crate) fn video_preview_cache_key(url: &str) -> String {
     url.trim().to_ascii_lowercase()
 }
 
-/// Caches a decoded video under `cache_key`, keeping at most `cap` entries.
-/// Returns the images it displaced (an older decode of the same key, or the
-/// least recently added entries past the cap) so the caller can release
-/// their atlas tiles.
-fn insert_bounded_video_render(
-    cache: &mut HashMap<String, Arc<RenderImage>>,
-    order: &mut VecDeque<String>,
-    pending: &mut HashSet<String>,
-    cache_key: String,
-    render_image: Arc<RenderImage>,
-    cap: usize,
-) -> Vec<Arc<RenderImage>> {
-    let mut released = Vec::new();
-    match cache.insert(cache_key.clone(), render_image.clone()) {
-        Some(previous) => {
-            if !Arc::ptr_eq(&previous, &render_image) {
-                released.push(previous);
-            }
-        }
-        None => order.push_back(cache_key),
+/// Releases the atlas tiles of video previews the cache let go. A decoded
+/// video keeps one tile per painted frame; dropping the cache entry alone
+/// frees only the CPU frames. Deferred so no window is mid-update and every
+/// window's atlas is reachable.
+fn release_video_previews(released: Vec<Arc<RenderImage>>, cx: &mut Context<AppWindow>) {
+    if released.is_empty() {
+        return;
     }
-    while order.len() > cap {
-        let Some(evicted_key) = order.pop_front() else {
-            break;
-        };
-        if let Some(evicted) = cache.remove(&evicted_key) {
-            released.push(evicted);
+    cx.defer(move |cx| {
+        for image in released {
+            cx.drop_image(image, None);
         }
-        pending.remove(&evicted_key);
+    });
+}
+
+/// The rows of `list` in its viewport, widened by `margin` rows each side.
+/// Empty until the list has been laid out.
+fn visible_list_rows(list: &ListState, row_count: usize, margin: usize) -> std::ops::Range<usize> {
+    let top = list.logical_scroll_top().item_ix.min(row_count);
+    let mut end = top;
+    while end < row_count && list.item_is_below_viewport(end) == Some(false) {
+        end += 1;
     }
-    released
+    if end == top {
+        return top..top;
+    }
+    top.saturating_sub(margin)..(end + margin).min(row_count)
 }
 
 fn spawn_video_preview_decode(
@@ -13819,78 +13881,39 @@ mod tests {
     };
     use crate::models::{navigation_model::RightPaneMode, overlay_model::OverlayModel};
 
+    /// The owner chose to keep one decoded GIF beyond those on screen (8
+    /// December 2026: "A. or even 1."): scrolling past GIFs two at a time,
+    /// both on screen always stay and at most the two on screen are kept.
     #[test]
-    fn evicted_and_replaced_video_previews_are_returned_for_release() {
-        use std::{
-            collections::{HashSet, VecDeque},
-            sync::Arc,
-        };
+    fn one_gif_is_kept_and_every_gif_on_screen_stays() {
+        use std::{collections::HashSet, sync::Arc};
 
         use gpui_kit::RenderImage;
         use image::{Frame, RgbaImage};
 
-        use super::insert_bounded_video_render;
+        use crate::views::video_preview_cache::VideoPreviewCache;
 
-        let video = || Arc::new(RenderImage::new(vec![Frame::new(RgbaImage::new(2, 2))]));
-        let mut cache = HashMap::new();
-        let mut order = VecDeque::new();
-        let mut pending = HashSet::new();
-        let a = video();
-        let b = video();
-        let c = video();
-
-        for (key, image) in [("a", &a), ("b", &b)] {
-            let released = insert_bounded_video_render(
-                &mut cache,
-                &mut order,
-                &mut pending,
-                key.to_string(),
-                image.clone(),
-                2,
+        assert_eq!(super::MAX_VIDEO_PREVIEWS, 1);
+        let mut cache = VideoPreviewCache::new(super::MAX_VIDEO_PREVIEWS);
+        let gif = || Arc::new(RenderImage::new(vec![Frame::new(RgbaImage::new(2, 2))]));
+        for top in 0..8 {
+            let on_screen: HashSet<String> = [top, top + 1].map(|i| i.to_string()).into();
+            cache.set_on_screen(on_screen.clone());
+            for key in &on_screen {
+                if cache.needs_decode(key) {
+                    cache.insert(key.clone(), gif());
+                }
+            }
+            assert!(
+                on_screen
+                    .iter()
+                    .all(|key| cache.entries().contains_key(key))
             );
-            assert!(released.is_empty(), "nothing displaced under the cap");
+            assert_eq!(cache.entries().len(), 2);
         }
-
-        // Past the cap: the oldest entry leaves and comes back for release.
-        pending.insert("a".to_string());
-        let released = insert_bounded_video_render(
-            &mut cache,
-            &mut order,
-            &mut pending,
-            "c".to_string(),
-            c.clone(),
-            2,
-        );
-        assert_eq!(released.len(), 1);
-        assert!(Arc::ptr_eq(&released[0], &a));
-        assert!(!cache.contains_key("a") && !pending.contains("a"));
-        assert_eq!(order, VecDeque::from(["b".to_string(), "c".to_string()]));
-
-        // A new decode of a cached key replaces it and releases the old one.
-        let b2 = video();
-        let released = insert_bounded_video_render(
-            &mut cache,
-            &mut order,
-            &mut pending,
-            "b".to_string(),
-            b2.clone(),
-            2,
-        );
-        assert_eq!(released.len(), 1);
-        assert!(Arc::ptr_eq(&released[0], &b));
-        assert!(Arc::ptr_eq(&cache["b"], &b2));
-        assert_eq!(order.len(), 2);
-
-        // Re-inserting the very same image releases nothing.
-        let released = insert_bounded_video_render(
-            &mut cache,
-            &mut order,
-            &mut pending,
-            "b".to_string(),
-            b2.clone(),
-            2,
-        );
-        assert!(released.is_empty());
+        // Everything scrolled away: one is kept.
+        cache.set_on_screen(HashSet::new());
+        assert_eq!(cache.entries().len(), 1);
     }
 
     #[test]
