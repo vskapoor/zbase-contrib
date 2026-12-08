@@ -37,6 +37,9 @@ actions!(
         SelectSidebarPrevious,
         SelectSidebarNext,
         ActivateSidebarSelection,
+        // KB-S6: Option-Shift-Down and Up, as in Slack.
+        JumpToNextUnread,
+        JumpToPreviousUnread,
         ToggleQuickSwitcher,
         OpenNewChat,
         StartNewChat,

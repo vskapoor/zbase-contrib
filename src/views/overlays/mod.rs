@@ -1153,6 +1153,20 @@ impl OverlayHost {
                         cx,
                     ))
                     .child(Self::command_palette_row(
+                        "overlay-command-next-unread",
+                        "Next unread conversation",
+                        "⌥⇧↓",
+                        "next-unread",
+                        cx,
+                    ))
+                    .child(Self::command_palette_row(
+                        "overlay-command-previous-unread",
+                        "Previous unread conversation",
+                        "⌥⇧↑",
+                        "previous-unread",
+                        cx,
+                    ))
+                    .child(Self::command_palette_row(
                         "overlay-command-mark-all-read",
                         "Mark all as read",
                         "",

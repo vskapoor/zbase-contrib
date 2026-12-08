@@ -170,6 +170,19 @@ pub fn install(cx: &mut App) {
         KeyBinding::new("shift-end", SelectEnd, Some("QuickSwitcherTextField")),
         KeyBinding::new("alt-up", commands::SelectSidebarPrevious, Some("Workspace")),
         KeyBinding::new("alt-down", commands::SelectSidebarNext, Some("Workspace")),
+        // KB-S6: the next and previous unread conversation, as Slack's
+        // Option-Shift-Down and Up. Workspace-wide, so they also work while
+        // typing: no text field binds these keys.
+        KeyBinding::new(
+            "alt-shift-down",
+            commands::JumpToNextUnread,
+            Some("Workspace"),
+        ),
+        KeyBinding::new(
+            "alt-shift-up",
+            commands::JumpToPreviousUnread,
+            Some("Workspace"),
+        ),
         KeyBinding::new(
             "alt-enter",
             commands::ActivateSidebarSelection,
@@ -585,5 +598,88 @@ mod reply_in_thread_key_tests {
     #[test]
     fn t_does_nothing_outside_the_main_window() {
         assert!(!matches(&["SettingsWindow"]));
+    }
+}
+
+#[cfg(test)]
+mod unread_jump_key_tests {
+    use crate::app::commands::{JumpToNextUnread, JumpToPreviousUnread};
+    use gpui_kit::{Action, KeyContext, Keystroke, TestAppContext};
+
+    /// KB-S6: Option-Shift-Down and Up jump to the next and previous unread
+    /// conversation anywhere in the main window, typing included; no other
+    /// binding in the app uses those keys, and the arrows with fewer
+    /// modifiers keep their own actions.
+    #[gpui_kit::test]
+    fn option_shift_arrows_jump_to_unread_everywhere_in_the_main_window(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            super::install(cx);
+            let keymap = cx.key_bindings();
+            let keymap = keymap.borrow();
+            let stack = |names: &[&str]| -> Vec<KeyContext> {
+                names
+                    .iter()
+                    .map(|name| KeyContext::parse(name).unwrap())
+                    .collect()
+            };
+            let resolve = |keys: &'static str, contexts: &[KeyContext]| {
+                let (bindings, _) =
+                    keymap.bindings_for_input(&[Keystroke::parse(keys).unwrap()], contexts);
+                bindings
+                    .first()
+                    .map(|binding| binding.action().boxed_clone())
+            };
+            let is_jump = |action: &dyn Action| {
+                action.partial_eq(&JumpToNextUnread) || action.partial_eq(&JumpToPreviousUnread)
+            };
+
+            for focus in [
+                &["Workspace"][..],
+                &["Workspace", "TextField"],
+                &["Workspace", "MultilineTextField"],
+                &["Workspace", "SelectableText"],
+                &["Workspace", "QuickSwitcherTextField"],
+                &["Workspace", "FindInChatTextField"],
+            ] {
+                let contexts = stack(focus);
+                assert!(
+                    resolve("alt-shift-down", &contexts)
+                        .is_some_and(|a| a.partial_eq(&JumpToNextUnread)),
+                    "{focus:?}: alt-shift-down"
+                );
+                assert!(
+                    resolve("alt-shift-up", &contexts)
+                        .is_some_and(|a| a.partial_eq(&JumpToPreviousUnread)),
+                    "{focus:?}: alt-shift-up"
+                );
+                // The plainer arrows never jump.
+                for keys in ["up", "down", "alt-up", "alt-down", "shift-up", "shift-down"] {
+                    if let Some(action) = resolve(keys, &contexts) {
+                        assert!(!is_jump(action.as_ref()), "{focus:?}: {keys} jumps");
+                    }
+                }
+            }
+
+            // Not in the Settings window, and nothing else uses these keys.
+            let settings = stack(&["SettingsWindow"]);
+            assert!(resolve("alt-shift-down", &settings).is_none());
+            assert!(resolve("alt-shift-up", &settings).is_none());
+            let down = Keystroke::parse("alt-shift-down").unwrap();
+            let up = Keystroke::parse("alt-shift-up").unwrap();
+            let mut jumps = 0;
+            for binding in keymap.bindings() {
+                let keys = binding.keystrokes();
+                if keys.len() == 1 && (down.should_match(&keys[0]) || up.should_match(&keys[0])) {
+                    assert!(
+                        is_jump(binding.action()),
+                        "{} also bound to Option-Shift-arrow",
+                        binding.action().name()
+                    );
+                    jumps += 1;
+                }
+            }
+            assert_eq!(jumps, 2, "one binding each");
+        });
     }
 }
