@@ -1180,7 +1180,7 @@ impl OverlayHost {
                             } else {
                                 "Star conversation"
                             },
-                            "",
+                            "⌥⌘S",
                             "toggle-star",
                             cx,
                         ))

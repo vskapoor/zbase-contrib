@@ -510,40 +510,35 @@ impl AppModels {
     }
 
     /// KB-S2: stars or unstars the conversation at `route` for the signed-in
-    /// account. Returns whether it is now starred, or `None` when `route`
-    /// is not a conversation (nothing changes). Changes only this Mac's
-    /// settings; the caller saves them.
+    /// account. Returns whether it is now starred, or `None` when nothing
+    /// changed: `route` is not a conversation, or it is not starred and not
+    /// in the person's list (a channel only previewed). Changes only this
+    /// Mac's settings; the caller saves them.
     pub fn toggle_star(&mut self, route: &Route) -> Option<bool> {
         let starred = !self.sidebar.is_starred(route);
         self.set_starred(route, starred).then_some(starred)
     }
 
-    /// KB-S2: unstars the conversation `conversation_id` (a channel or a
-    /// direct message) for the signed-in account, as when the person leaves
-    /// it. Returns whether it was starred.
-    pub fn unstar_conversation(&mut self, conversation_id: &ConversationId) -> bool {
-        let key = self.sidebar_mode_key();
-        let Some(stars) = self.settings.starred_conversations.get_mut(&key) else {
-            return false;
-        };
-        let channel = stars.remove(&format!("channel:{}", conversation_id.0));
-        let direct = stars.remove(&format!("dm:{}", conversation_id.0));
-        if stars.is_empty() {
-            self.settings.starred_conversations.remove(&key);
+    /// KB-S2: what the header star and the palette offer for `route`:
+    /// `Some(true)` to unstar, `Some(false)` to star, `None` for nothing.
+    pub fn star_offer(&self, route: &Route) -> Option<bool> {
+        if self.sidebar.is_starred(route) {
+            Some(true)
+        } else {
+            self.sidebar.can_star(route).then_some(false)
         }
-        self.sidebar.starred = self
-            .settings
-            .starred_conversations
-            .get(&key)
-            .cloned()
-            .unwrap_or_default();
-        channel || direct
     }
 
     /// KB-S2: stars (`true`) or unstars the conversation at `route`. Returns
-    /// whether `route` is a conversation that can be starred.
+    /// whether anything could be done: starring needs a conversation in the
+    /// person's list; unstarring needs a conversation.
     pub fn set_starred(&mut self, route: &Route, starred: bool) -> bool {
-        if !sidebar_model::is_starrable(route) {
+        let allowed = if starred {
+            self.sidebar.can_star(route)
+        } else {
+            sidebar_model::is_starrable(route)
+        };
+        if !allowed || !crate::services::settings_store::is_starrable_key(&route.label()) {
             return false;
         }
         let key = self.sidebar_mode_key();
@@ -1848,9 +1843,7 @@ impl AppModels {
         self.overlay.command_palette_open = next;
         self.overlay.command_palette_catch_up =
             crate::catch_up::settings::catch_up_commands_available(&self.settings.catch_up);
-        let current = &self.navigation.current;
-        self.overlay.command_palette_starred =
-            sidebar_model::is_starrable(current).then(|| self.sidebar.is_starred(current));
+        self.overlay.command_palette_starred = self.star_offer(&self.navigation.current);
     }
 
     pub fn toggle_emoji_picker(&mut self) {

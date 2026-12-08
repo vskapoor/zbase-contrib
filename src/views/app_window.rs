@@ -6051,11 +6051,6 @@ impl AppWindow {
     pub(crate) fn leave_current_channel(&mut self, cx: &mut Context<Self>) {
         self.capture_live_inputs(cx);
         let conversation_id = self.models.conversation.summary.id.clone();
-        // KB-S2: leaving a channel unstars it, as in Slack; rejoining later
-        // does not bring the star back.
-        if self.models.unstar_conversation(&conversation_id) {
-            self.persist_settings();
-        }
         self.dispatch_ui_action(UiAction::LeaveChannel { conversation_id });
         self.refresh(cx);
     }
@@ -10665,6 +10660,15 @@ impl AppWindow {
         self.set_sidebar_mode(SidebarMode::Grouped, cx);
     }
 
+    fn toggle_star_conversation_action(
+        &mut self,
+        _: &commands::ToggleStarConversation,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.toggle_star_current(cx);
+    }
+
     fn toggle_sidebar_unread_only_action(
         &mut self,
         _: &commands::ToggleSidebarUnreadOnly,
@@ -11679,6 +11683,7 @@ impl Render for AppWindow {
                     .on_action(cx.listener(Self::sort_sidebar_by_recent_action))
                     .on_action(cx.listener(Self::group_sidebar_by_team_action))
                     .on_action(cx.listener(Self::toggle_sidebar_unread_only_action))
+                    .on_action(cx.listener(Self::toggle_star_conversation_action))
                     .on_action(cx.listener(Self::toggle_thread_pane_action))
                     .on_action(cx.listener(Self::toggle_members_pane_action))
                     .on_action(cx.listener(Self::catch_me_up_action))

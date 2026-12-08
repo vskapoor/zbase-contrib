@@ -764,15 +764,20 @@ impl Sidebar {
                 cx,
             ))
             .when(sidebar.mode == SidebarMode::Recent, |root| {
-                root.child(section_header("Recent")).child(recent::render(
-                    sidebar,
-                    conversation_avatars,
-                    current_route,
-                    hovered_row,
-                    &handles.recent,
-                    chrome.reduced_motion,
-                    cx,
-                ))
+                // No "Recent" label over an empty list while Starred lists
+                // every conversation shown.
+                let recent_label = sidebar.visible_recent_rows(current_route).next().is_some()
+                    || sidebar.visible_starred_rows(current_route).next().is_none();
+                root.when(recent_label, |root| root.child(section_header("Recent")))
+                    .child(recent::render(
+                        sidebar,
+                        conversation_avatars,
+                        current_route,
+                        hovered_row,
+                        &handles.recent,
+                        chrome.reduced_motion,
+                        cx,
+                    ))
             })
             .when(sidebar.mode == SidebarMode::Grouped, |root| {
                 root.child(grouped::render(

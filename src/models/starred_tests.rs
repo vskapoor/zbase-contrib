@@ -229,7 +229,7 @@ fn starred_conversations_are_ordered_by_newest_activity_and_follow_it() {
 }
 
 #[test]
-fn grouped_mode_lists_starred_first_and_drops_a_team_whose_channels_are_all_starred() {
+fn grouped_mode_lists_starred_first_and_keeps_every_team_header() {
     let mut models = models();
     models.set_sidebar_mode(SidebarMode::Grouped);
     for id in ["ops", "design", "dm_sam"] {
@@ -251,8 +251,15 @@ fn grouped_mode_lists_starred_first_and_drops_a_team_whose_channels_are_all_star
             )
         })
         .collect::<Vec<_>>();
-    // harbor's only channel is starred, so harbor's header goes too.
-    assert_eq!(titles, [("group_lighthouse", vec!["general"])]);
+    // harbor's only channel is starred; its header stays, with no rows,
+    // so its team details and its place in the order are still there.
+    assert_eq!(
+        titles,
+        [
+            ("group_harbor", vec![]),
+            ("group_lighthouse", vec!["general"])
+        ]
+    );
     let (_, conversations) = listing.conversations.as_ref().unwrap();
     assert_eq!(
         conversations
@@ -265,16 +272,46 @@ fn grouped_mode_lists_starred_first_and_drops_a_team_whose_channels_are_all_star
         listed(&models),
         ["dm_sam", "ops", "design", "dm_lee", "general"]
     );
-    // Starring every direct message leaves out the Conversations pane.
-    let lee = route(&models, "dm_lee");
-    models.toggle_star(&lee);
-    assert!(
-        models
-            .sidebar
-            .grouped_listing(&current)
-            .conversations
-            .is_none()
-    );
+    // With "Show unread only" on (all read here), emptied sections go, as
+    // they did before stars.
+    models.set_sidebar_unread_only(true);
+    assert!(models.sidebar.grouped_listing(&current).is_empty());
+}
+
+#[test]
+fn a_conversation_not_in_the_list_cannot_be_starred_but_a_starred_one_can_be_unstarred() {
+    let mut models = models();
+    // A channel opened only to preview it: not in the person's list.
+    let preview = Route::Channel {
+        workspace_id: models.app.active_workspace_id.clone(),
+        channel_id: crate::domain::ids::ChannelId::new("previewed"),
+    };
+    assert_eq!(models.star_offer(&preview), None);
+    assert_eq!(models.toggle_star(&preview), None);
+    assert!(!models.set_starred(&preview, true));
+    assert!(models.settings.starred_conversations.is_empty());
+
+    // In the list: offered, starred, then offered for unstarring.
+    let general = route(&models, "general");
+    assert_eq!(models.star_offer(&general), Some(false));
+    models.toggle_star(&general);
+    assert_eq!(models.star_offer(&general), Some(true));
+    // Once it leaves the list, the star can still be taken off.
+    set_inbox(&mut models, vec![], vec![direct("dm_sam", 50)]);
+    assert_eq!(models.star_offer(&general), Some(true));
+    assert_eq!(models.toggle_star(&general), Some(false));
+    assert!(models.settings.starred_conversations.is_empty());
+}
+
+#[test]
+fn the_text_filter_narrows_starred_only_in_recent_as_it_does_the_rest() {
+    let mut models = models();
+    let general = route(&models, "general");
+    models.toggle_star(&general);
+    models.sidebar.filter = "nothing-matches".into();
+    assert!(starred(&models).is_empty());
+    models.set_sidebar_mode(SidebarMode::Grouped);
+    assert_eq!(starred(&models), ["general"]);
 }
 
 #[test]
@@ -367,22 +404,32 @@ fn a_starred_conversation_that_was_left_or_deleted_drops_out_of_starred() {
 }
 
 #[test]
-fn leaving_a_channel_here_unstars_it_so_rejoining_does_not_bring_it_back() {
+fn a_left_conversation_keeps_its_star_and_shows_starred_again_on_rejoining() {
     let mut models = models();
     let design = route(&models, "design");
-    let lee = route(&models, "dm_lee");
     models.toggle_star(&design);
-    models.toggle_star(&lee);
-    assert!(models.unstar_conversation(&ConversationId::new("design")));
-    assert!(!models.sidebar.is_starred(&design));
-    assert_eq!(starred(&models), ["dm_lee"]);
-    // Leaving one that was not starred changes nothing.
-    assert!(!models.unstar_conversation(&ConversationId::new("ops")));
-    assert_eq!(starred(&models), ["dm_lee"]);
-    // Direct messages are matched too, and the account's entry goes once empty.
-    assert!(models.unstar_conversation(&ConversationId::new("dm_lee")));
+    // Left (here or elsewhere), or a leave that failed and comes back: the
+    // star is kept, whichever way it went, so it is never lost by mistake.
+    set_inbox(
+        &mut models,
+        vec![channel("general", "lighthouse", 20)],
+        vec![direct("dm_sam", 50)],
+    );
     assert!(starred(&models).is_empty());
-    assert!(models.settings.starred_conversations.is_empty());
+    assert!(models.sidebar.is_starred(&design));
+    let saved = serialize_settings(&models.settings);
+    assert!(saved.contains("channel:design"));
+    // Rejoined: back in Starred, not in the rest of the list.
+    set_inbox(
+        &mut models,
+        vec![
+            channel("general", "lighthouse", 20),
+            channel("design", "lighthouse", 70),
+        ],
+        vec![direct("dm_sam", 50)],
+    );
+    assert_eq!(starred(&models), ["design"]);
+    assert_eq!(recent(&models), ["dm_sam", "general"]);
 }
 
 #[test]

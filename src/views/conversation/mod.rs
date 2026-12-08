@@ -60,7 +60,7 @@ impl ConversationView {
         settings: &SettingsModel,
         connectivity: &Connectivity,
         back_to_threads: bool,
-        starred: bool,
+        starred: Option<bool>,
         cx: &mut Context<AppWindow>,
     ) -> AnyElement {
         let reduced_motion = settings.reduced_motion;
@@ -520,7 +520,9 @@ impl ConversationHeader {
         find_open: bool,
         catch_up_available: bool,
         back_to_threads: bool,
-        starred: bool,
+        // KB-S2: `Some(starred)` draws the star; `None` (a channel only
+        // previewed) leaves it out.
+        starred: Option<bool>,
         cx: &mut Context<AppWindow>,
     ) -> AnyElement {
         let kind = &conversation.summary.kind;
@@ -646,7 +648,9 @@ impl ConversationHeader {
                             .gap_1()
                             .min_w(px(0.))
                             .child(title_content)
-                            .child(Self::star_button(starred, cx)),
+                            .when_some(starred, |row, starred| {
+                                row.child(Self::star_button(starred, cx))
+                            }),
                     ),
             )
             .into_any_element();
@@ -760,7 +764,10 @@ impl ConversationHeader {
             .justify_center()
             .cursor(CursorStyle::PointingHand)
             .hover(|style| style.bg(tint(text_primary(), 0.07)))
-            .tooltip(TextTooltip::single_line(label.to_string()))
+            .tooltip(TextTooltip::with_shortcut(
+                label.to_string(),
+                shortcut_label("⌥⌘S"),
+            ))
             .on_click(cx.listener(|this, _, _, cx| {
                 cx.stop_propagation();
                 this.toggle_star_current(cx);

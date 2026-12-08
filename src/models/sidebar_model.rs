@@ -225,6 +225,17 @@ impl SidebarModel {
         is_starrable(route) && self.starred.contains(&route.label())
     }
 
+    /// KB-S2: whether the conversation at `route` may be starred: one in the
+    /// person's list, so a star always shows up in the Starred section. A
+    /// channel only previewed, or a page, may not.
+    pub fn can_star(&self, route: &Route) -> bool {
+        is_starrable(route)
+            && self
+                .recent_rows
+                .iter()
+                .any(|recent| &recent.row.route == route)
+    }
+
     /// The list's text filter, as Recent applies it.
     fn matches_filter(recent: &super::recent_sidebar::RecentSidebarRow, filter: &str) -> bool {
         filter.is_empty()
@@ -235,14 +246,19 @@ impl SidebarModel {
 
     /// KB-S2: the Starred section's rows while `current` is open, newest
     /// activity first, in both layouts. Only conversations still in the
-    /// person's list appear (one left or deleted drops out); "Show unread
-    /// only" and the text filter apply as they do to the rest of the list.
-    /// Empty means the Starred section is not drawn.
+    /// person's list appear (one left or deleted drops out, its star kept
+    /// for if it comes back); "Show unread only" applies, and in Recent the
+    /// text filter, as they do to the rest of the list. Empty means the
+    /// Starred section is not drawn.
     pub fn visible_starred_rows<'a>(
         &'a self,
         current: &'a Route,
     ) -> impl Iterator<Item = &'a super::recent_sidebar::RecentSidebarRow> {
-        let filter = self.filter.trim().to_lowercase();
+        // Grouped mode has no text filter.
+        let filter = match self.mode {
+            super::settings_model::SidebarMode::Recent => self.filter.trim().to_lowercase(),
+            super::settings_model::SidebarMode::Grouped => String::new(),
+        };
         self.recent_rows.iter().filter(move |recent| {
             self.is_starred(&recent.row.route)
                 && self.lists(&recent.row, current)
@@ -253,13 +269,11 @@ impl SidebarModel {
     /// Grouped mode's listing while `current` is open. Conversations come
     /// first whatever the saved section order, as on screen.
     /// Starred conversations (KB-S2) are listed in the Starred section
-    /// instead, and a section whose every conversation is starred is left out.
+    /// instead; a team whose every channel is starred keeps its header, so
+    /// its details and its place in the order stay reachable.
     pub fn grouped_listing<'a>(&'a self, current: &'a Route) -> GroupedListing<'a> {
-        let keep = |section: &SidebarSection, rows: &Vec<&SidebarRow>| {
-            let all_starred = !section.rows.is_empty()
-                && section.rows.iter().all(|row| self.is_starred(&row.route));
-            (!self.unread_only || !rows.is_empty()) && !all_starred
-        };
+        let keep =
+            |_: &SidebarSection, rows: &Vec<&SidebarRow>| !self.unread_only || !rows.is_empty();
         let conversations = self
             .sections
             .iter()
