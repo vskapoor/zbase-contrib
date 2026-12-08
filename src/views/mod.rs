@@ -103,33 +103,34 @@ struct Palette {
     selection: u32,
 }
 
-// Light palette follows Keybase shared/styles/colors.tsx: white, blueGrey,
-// black_on_white, blue/blueDark, and the matching semantic status colors.
+// Slackbase's "Native Mac" look (8 December 2026): near-white floating panels
+// over a see-through list, Slackbase's own ember as the one accent, and a red
+// kept for what needs you. Status colors follow Keybase's.
 const LIGHT_PALETTE: Palette = Palette {
     app_bg: 0xffffff,
     titlebar_bg: 0xffffff,
-    titlebar_surface: 0xe6e6e6,
-    rail_bg: 0x3663ea,
-    rail_surface: 0x4c8eff,
-    sidebar_bg: 0xf2f4f7,
+    titlebar_surface: 0xe6e6ea,
+    rail_bg: 0xc2410c,
+    rail_surface: 0xea580c,
+    sidebar_bg: 0xf2f0f5,
     main_bg: 0xffffff,
     panel_bg: 0xffffff,
-    panel_alt_bg: 0xf0f0f0,
-    border: 0xe6e6e6,
-    text_primary: 0x262626,
-    text_secondary: 0x666666,
+    panel_alt_bg: 0xf4f4f6,
+    border: 0xe6e6ea,
+    text_primary: 0x1d1d1f,
+    text_secondary: 0x55555c,
     text_inverted: 0xffffff,
     text_muted_inverted: 0xcccccc,
-    accent: 0x4c8eff,
-    link: 0x3060de,
-    unread_indicator: 0xff6f21,
-    accent_soft: 0xebf2fc,
-    accent_strong: 0x3663ea,
-    sidebar_selected_bg: 0x3663ea,
-    sidebar_hover_bg: 0xe4e7ec,
-    field_bg: 0xf5f6f8,
-    field_border: 0xd6d9de,
-    new_messages: 0xd92d3f,
+    accent: 0xc2410c,
+    link: 0xb6400d,
+    unread_indicator: 0xd1242f,
+    accent_soft: 0xffedd5,
+    accent_strong: 0xc2410c,
+    sidebar_selected_bg: 0xc2410c,
+    sidebar_hover_bg: 0xe7e5ea,
+    field_bg: 0xf6f6f8,
+    field_border: 0xdcdce1,
+    new_messages: 0xd1242f,
     success: 0x37bd99,
     success_soft: 0xe8faf6,
     warning: 0x75574e,
@@ -140,43 +141,42 @@ const LIGHT_PALETTE: Palette = Palette {
     affinity_positive_soft: 0xe8faf6,
     affinity_broken: 0xc81e33,
     affinity_broken_soft: 0xfaf2ed,
-    mention: 0x3663ea,
-    mention_soft: 0xebf2fc,
-    mention_you: 0x191919,
-    mention_you_soft: 0xffffc0,
-    inline_code_foreground: 0x3663ea,
-    inline_code_background: 0xfaf2ed,
-    selection: 0x4c8eff4d,
+    mention: 0xb6400d,
+    mention_soft: 0xfff1e6,
+    mention_you: 0x1d1d1f,
+    mention_you_soft: 0xfef3c7,
+    inline_code_foreground: 0x9a3412,
+    inline_code_background: 0xf4f4f6,
+    selection: 0xc2410c40,
 };
 
-// Keybase desktop dark colors (shared/styles/colors.tsx): white, blueGrey,
-// grey, black_on_white, blue, blueDark, greenDark and semantic status colors.
-// Soft fills composite those accents over the neutral chat background.
+// The dark counterpart: a near-black see-through list and charcoal panels,
+// the ember lightened for text and rings and kept deep for fills under white.
 const DARK_PALETTE: Palette = Palette {
-    app_bg: 0x191919,
-    titlebar_bg: 0x191919,
-    titlebar_surface: 0x333333,
-    rail_bg: 0x2d2d2d,
-    rail_surface: 0x3f3f3f,
-    sidebar_bg: 0x202020,
-    main_bg: 0x191919,
-    panel_bg: 0x202020,
-    panel_alt_bg: 0x2d2d2d,
-    border: 0x3b3b3b,
-    text_primary: 0xd9d9d9,
-    text_secondary: 0xa3a3a3,
+    app_bg: 0x1e1e21,
+    titlebar_bg: 0x1e1e21,
+    titlebar_surface: 0x333338,
+    rail_bg: 0x2a2a2e,
+    rail_surface: 0x3a3a3f,
+    sidebar_bg: 0x1c1b20,
+    main_bg: 0x1e1e21,
+    panel_bg: 0x1e1e21,
+    panel_alt_bg: 0x2a2a2e,
+    border: 0x323237,
+    text_primary: 0xf2f2f4,
+    text_secondary: 0xadadb4,
     text_inverted: 0xffffff,
     text_muted_inverted: 0xcccccc,
-    accent: 0x4c8eff,
-    link: 0x6a9dff,
-    unread_indicator: 0xff6f21,
-    accent_soft: 0x192344,
-    accent_strong: 0x3b6fd6,
-    sidebar_selected_bg: 0x2b4a85,
-    sidebar_hover_bg: 0x2c2c2c,
-    field_bg: 0x202020,
-    field_border: 0x3b3b3b,
-    new_messages: 0xff5c6e,
+    accent: 0xfb923c,
+    link: 0xfdba74,
+    unread_indicator: 0xff6b6b,
+    accent_soft: 0x3b2413,
+    accent_strong: 0xc2410c,
+    sidebar_selected_bg: 0xfb923c,
+    sidebar_hover_bg: 0x2c2b31,
+    field_bg: 0x26262a,
+    field_border: 0x3a3a40,
+    new_messages: 0xff6b6b,
     success: 0x37bd99,
     success_soft: 0x1f3a33,
     warning: 0xffb800,
@@ -187,13 +187,13 @@ const DARK_PALETTE: Palette = Palette {
     affinity_positive_soft: 0x193b32,
     affinity_broken: 0xff6b7d,
     affinity_broken_soft: 0x3b1b20,
-    mention: 0x73a6ff,
-    mention_soft: 0x192344,
-    mention_you: 0xffd75e,
-    mention_you_soft: 0x4a3f12,
-    inline_code_foreground: 0x73a6ff,
-    inline_code_background: 0x2d2d2d,
-    selection: 0x4c8eff4d,
+    mention: 0xfdba74,
+    mention_soft: 0x3b2413,
+    mention_you: 0xfde68a,
+    mention_you_soft: 0x4a3c10,
+    inline_code_foreground: 0xfdba74,
+    inline_code_background: 0x2a2a2e,
+    selection: 0xfb923c4d,
 };
 
 fn palette() -> Palette {
@@ -345,7 +345,9 @@ pub fn sidebar_selected_bg() -> u32 {
 
 pub fn sidebar_selected_fg() -> u32 {
     if window_is_active() {
-        0xffffff
+        // Dark: near-black on the light ember fill, which is the only way the
+        // selection keeps 3:1 against the see-through list over a light desktop.
+        if is_dark_theme() { 0x1c1b20 } else { 0xffffff }
     } else {
         text_primary()
     }
@@ -354,7 +356,8 @@ pub fn sidebar_selected_fg() -> u32 {
 /// Secondary text on the selected sidebar row (team suffix, glyphs).
 pub fn sidebar_selected_secondary() -> Hsla {
     match (window_is_active(), is_dark_theme()) {
-        (true, _) => tint(sidebar_selected_fg(), 0.78),
+        // White on the ember fill only just clears 4.5:1, so any fade fails.
+        (true, _) => rgb(sidebar_selected_fg()).into(),
         // One step darker than `text_secondary` to keep 4.5:1 on the grey fill.
         (false, false) => rgb(0x595959).into(),
         (false, true) => rgb(text_secondary()).into(),
@@ -379,15 +382,35 @@ pub fn new_messages() -> u32 {
     palette().new_messages
 }
 
-/// Soft ring drawn around a focused field, outside its accent border.
+/// Width of the keyboard focus ring.
+pub const FOCUS_RING_PX: f32 = 2.;
+
+/// The keyboard focus ring: a solid 2px accent outline, 3:1 or better against
+/// every surface it is drawn on in both themes (WCAG 2.4.7 and 1.4.11).
 pub fn focus_ring() -> BoxShadow {
     BoxShadow {
         inset: false,
-        color: tint(accent(), if is_dark_theme() { 0.30 } else { 0.22 }),
+        color: rgb(accent()).into(),
         offset: point(px(0.), px(0.)),
         blur_radius: px(0.),
-        spread_radius: px(3.),
+        spread_radius: px(FOCUS_RING_PX),
     }
+}
+
+/// The focus ring drawn just inside an element's edge, for rows in a list
+/// whose neighbors would cover a ring drawn outside.
+pub fn focus_ring_inset() -> BoxShadow {
+    BoxShadow {
+        inset: true,
+        ..focus_ring()
+    }
+}
+
+/// Attention color: mentions of you and unread direct messages, and nothing
+/// else, so what needs you is the one red in the list. White text on it reads
+/// at 4.5:1 or better in both themes.
+pub fn attention_bg() -> u32 {
+    if is_dark_theme() { 0xd1242f } else { 0xc81e2a }
 }
 
 /// Team role marker color; the same in both themes so the crown reads as one symbol.
@@ -556,10 +579,13 @@ pub fn mention_colors_for_user(
     }
 }
 
-pub const WINDOW_MIN_WIDTH_PX: f32 = 800.0;
+/// The list, the conversation at its minimum width, and the gap on its right.
+pub const WINDOW_MIN_WIDTH_PX: f32 = SIDEBAR_WIDTH_PX + MAIN_PANEL_MIN_WIDTH_PX + SHELL_GAP_PX;
 pub const WINDOW_MIN_HEIGHT_PX: f32 = 680.0;
 pub const SHELL_HORIZONTAL_PADDING_PX: f32 = 0.0;
-pub const SHELL_GAP_PX: f32 = 0.0;
+/// The gap to the right of each floating panel (the conversation, and the
+/// right pane when it shows).
+pub const SHELL_GAP_PX: f32 = PANEL_GAP_PX;
 pub const SIDEBAR_WIDTH_PX: f32 = 236.0;
 /// Previews put a 32px avatar, a time and a message beside each name; they get
 /// more room so common names still fit before anything truncates.
@@ -599,20 +625,101 @@ pub fn glass_surface_strong() -> Hsla {
     rgb(panel_alt_bg()).into()
 }
 
-/// Base of the right pane (thread, members, profile). In dark it sits one step
-/// above the conversation so the timeline stays dominant; raised controls inside
-/// it keep `panel_alt_bg`.
+/// Base of the right pane (thread, members, profile): a floating panel like
+/// the conversation's, so the two read as cards of one kind. Raised controls
+/// inside it keep `panel_alt_bg`.
 pub fn right_pane_surface() -> Hsla {
-    if is_dark_theme() {
-        rgb(0x242424).into()
+    rgb(main_bg()).into()
+}
+
+/// How much of the list's tint covers the blurred desktop behind a see-through
+/// main window. Chosen so every sidebar text color keeps 4.5:1 over a pure
+/// black or pure white desktop, hovered rows included (tested below).
+pub const SIDEBAR_TINT_OPACITY_LIGHT: f32 = 0.90;
+pub const SIDEBAR_TINT_OPACITY_DARK: f32 = 0.90;
+
+static MAIN_WINDOW_TRANSLUCENT: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the main window's list is see-through: the window blurs the desktop
+/// behind it (macOS, with Reduce transparency off). Set by the main window as
+/// it renders; read by the list, which other windows never draw. Returns the
+/// previous value, so the window changes its backdrop only when this changes.
+pub fn set_main_window_translucent(translucent: bool) -> bool {
+    MAIN_WINDOW_TRANSLUCENT.swap(translucent, std::sync::atomic::Ordering::Relaxed)
+}
+
+pub fn main_window_translucent() -> bool {
+    MAIN_WINDOW_TRANSLUCENT.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The list's fill in the main window: its tint over the blurred desktop when
+/// the window is see-through, solid otherwise.
+pub fn sidebar_surface() -> Hsla {
+    if main_window_translucent() {
+        sidebar_tint()
     } else {
-        glass_surface_strong()
+        sidebar_surface_solid()
     }
 }
 
-/// Sidebar fill. Opaque: the desktop never shows through any app surface.
-pub fn sidebar_surface() -> Hsla {
+/// The list's tint as drawn over the blurred desktop.
+pub fn sidebar_tint() -> Hsla {
+    tint(
+        sidebar_bg(),
+        if is_dark_theme() {
+            SIDEBAR_TINT_OPACITY_DARK
+        } else {
+            SIDEBAR_TINT_OPACITY_LIGHT
+        },
+    )
+}
+
+/// The list's fill where nothing shows through: Reduce transparency, other
+/// platforms, and windows other than the main one (the menu bar panel).
+pub fn sidebar_surface_solid() -> Hsla {
     rgb(sidebar_bg()).into()
+}
+
+/// Gap around the floating conversation and right-hand panels.
+pub const PANEL_GAP_PX: f32 = 8.;
+/// Corner radius of the floating panels.
+pub const PANEL_RADIUS_PX: f32 = 12.;
+
+/// The soft shadow under a floating panel, with a hairline edge so the panel
+/// stays distinct where the shadow is faint.
+pub fn panel_shadow() -> Vec<BoxShadow> {
+    let (shadow, edge) = if is_dark_theme() {
+        (tint(0x000000, 0.32), tint(0xffffff, 0.07))
+    } else {
+        (tint(0x000000, 0.10), tint(0x000000, 0.10))
+    };
+    vec![
+        BoxShadow {
+            inset: false,
+            color: shadow,
+            offset: point(px(0.), px(6.)),
+            blur_radius: px(24.),
+            spread_radius: px(0.),
+        },
+        BoxShadow {
+            inset: false,
+            color: edge,
+            offset: point(px(0.), px(0.)),
+            blur_radius: px(0.),
+            spread_radius: px(0.5),
+        },
+    ]
+}
+
+/// Hover fill of a list row: a light wash that works over the see-through
+/// list as well as the solid one.
+pub fn sidebar_hover_fill() -> Hsla {
+    if is_dark_theme() {
+        tint(0xffffff, 0.06)
+    } else {
+        tint(0x000000, 0.06)
+    }
 }
 
 pub fn glass_surface_dark() -> Hsla {
@@ -1891,6 +1998,118 @@ mod highlight_color_tests {
                 ] {
                     assert_eq!(surface.a, 1.0, "{theme:?}: {surface:?}");
                 }
+            });
+        }
+    }
+
+    /// `over` with `layer` (which may be see-through) painted on top, as RGB.
+    fn composite(layer: Hsla, over: u32) -> u32 {
+        let top = layer.to_rgb();
+        let channel = |shift: u32, value: f32| {
+            let below = ((over >> shift) & 255) as f32 / 255.;
+            let mixed = value * top.a + below * (1. - top.a);
+            ((mixed * 255.).round() as u32) << shift
+        };
+        channel(16, top.r) | channel(8, top.g) | channel(0, top.b)
+    }
+
+    /// Native Mac look: the list is see-through to a blurred desktop that can
+    /// be anything. Its text must read at 4.5:1 over the two extremes, black
+    /// and white, at rest and on a hovered row (findings 1 and 7 of the look
+    /// review), and so must the attention badges and the selected row.
+    #[test]
+    fn see_through_list_text_meets_aa_over_any_desktop_in_both_themes() {
+        for theme in [ThemeVariant::Light, ThemeVariant::Dark] {
+            with_theme(theme, || {
+                for desktop in [0x000000, 0xffffff] {
+                    let rest = composite(sidebar_tint(), desktop);
+                    let hovered = composite(sidebar_hover_fill(), rest);
+                    for background in [rest, hovered] {
+                        for foreground in [text_primary(), text_secondary()] {
+                            assert!(
+                                contrast(foreground, background) >= 4.5,
+                                "{theme:?} over {desktop:06x}: {foreground:06x} on {background:06x}"
+                            );
+                        }
+                    }
+                    // The selected row must stand out from the list as a state
+                    // (WCAG 1.4.11, 3:1) whatever is behind the window.
+                    assert!(
+                        contrast(sidebar_selected_bg(), rest) >= 3.0,
+                        "{theme:?} over {desktop:06x}: selected row on {rest:06x}"
+                    );
+                }
+                for background in [sidebar_bg(), main_bg()] {
+                    let hovered = composite(sidebar_hover_fill(), background);
+                    assert!(contrast(text_secondary(), hovered) >= 4.5, "{theme:?}");
+                }
+                // White text on the selected row and on mention and DM badges.
+                assert!(
+                    with_window_active(true, || contrast(
+                        sidebar_selected_fg(),
+                        sidebar_selected_bg()
+                    )) >= 4.5,
+                    "{theme:?}"
+                );
+                assert!(contrast(0xffffff, attention_bg()) >= 4.5, "{theme:?}");
+                // The selected row's names, previews, times and suffixes.
+                with_window_active(true, || {
+                    let secondary = composite(sidebar_selected_secondary(), sidebar_selected_bg());
+                    assert!(
+                        contrast(secondary, sidebar_selected_bg()) >= 4.5,
+                        "{theme:?}: selected-row secondary text"
+                    );
+                    assert!(contrast(sidebar_selected_fg(), sidebar_selected_bg()) >= 4.5);
+                });
+                // The selected row is visible against the list (WCAG 1.4.11).
+                assert!(
+                    contrast(sidebar_selected_bg(), sidebar_bg()) >= 3.0,
+                    "{theme:?}: selected row too close to the list"
+                );
+            });
+        }
+    }
+
+    /// Finding 5: the focus ring is a solid accent outline at 3:1 or better on
+    /// every surface it sits on.
+    #[test]
+    fn focus_ring_is_solid_and_visible_on_every_surface_in_both_themes() {
+        for theme in [ThemeVariant::Light, ThemeVariant::Dark] {
+            with_theme(theme, || {
+                let ring = focus_ring();
+                assert_eq!(ring.color.a, 1.0, "{theme:?}: the ring must be solid");
+                assert!(f32::from(ring.spread_radius) >= 2.0);
+                let ring_rgb = composite(ring.color, 0x000000);
+                let mut surfaces = vec![
+                    main_bg(),
+                    panel_bg(),
+                    panel_alt_bg(),
+                    sidebar_bg(),
+                    field_bg(),
+                ];
+                for desktop in [0x000000, 0xffffff] {
+                    surfaces.push(composite(sidebar_tint(), desktop));
+                }
+                for surface in surfaces {
+                    assert!(
+                        contrast(ring_rgb, surface) >= 3.0,
+                        "{theme:?}: ring {ring_rgb:06x} on {surface:06x}"
+                    );
+                }
+            });
+        }
+    }
+
+    /// Other windows (the menu bar panel) never draw the see-through tint, and
+    /// the main window draws it only while it is see-through.
+    #[test]
+    fn the_list_is_solid_unless_the_main_window_is_see_through() {
+        for theme in [ThemeVariant::Light, ThemeVariant::Dark] {
+            with_theme(theme, || {
+                assert_eq!(sidebar_surface_solid().a, 1.0);
+                assert!(sidebar_tint().a < 1.0 && sidebar_tint().a >= 0.85);
+                assert!(!main_window_translucent());
+                assert_eq!(sidebar_surface(), sidebar_surface_solid());
             });
         }
     }

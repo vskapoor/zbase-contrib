@@ -1844,8 +1844,8 @@ mod tests {
                 Some(rgb(captured.link).into())
             );
         }
-        assert_eq!(dark.link, 0x6a9dff);
-        assert_eq!(dark.selection, 0x4c8eff4d);
+        assert_eq!(dark.link, 0xfdba74);
+        assert_eq!(dark.selection, 0xfb923c4d);
     }
 
     #[test]

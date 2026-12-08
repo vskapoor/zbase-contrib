@@ -14,12 +14,11 @@ use crate::{
         sidebar_model::{SidebarAvatar, SidebarModel, SidebarRow, team_avatar_key},
     },
     views::{
-        PREVIEWS_SIDEBAR_WIDTH_PX, accent_strong,
+        PREVIEWS_SIDEBAR_WIDTH_PX,
         avatar::Avatar,
         chevron_right_icon, icon_asset, is_dark_theme,
         popup_menu::{PopupMenuEntry, popup_menu},
-        sidebar_bg, sidebar_card_bg, sidebar_card_shadow, sidebar_hover_bg, subtle_surface,
-        success_soft, text_primary, text_secondary, tint,
+        sidebar_card_shadow, subtle_surface, success_soft, text_primary, text_secondary, tint,
         tooltip::shortcut_label,
         truncated_line::{Segment, TruncatedLine},
         warning,
@@ -129,11 +128,6 @@ impl RowLook {
     }
 }
 
-/// How far read rows' text fades into the sidebar, so unread ones stand out.
-const READ_ROW_OPACITY: f32 = 0.75;
-/// Muted rows fade further than read ones.
-const MUTED_ROW_OPACITY: f32 = 0.5;
-
 /// Text and fill colors of one sidebar row, from its selection and hover state.
 pub(super) struct RowColors {
     pub primary: Hsla,
@@ -141,61 +135,87 @@ pub(super) struct RowColors {
     pub background: Option<Hsla>,
     /// What the row sits on: rings around avatars and presence dots use it.
     pub surface: Hsla,
-    /// The selected row is a card with a soft shadow.
+    /// The selected row is a card with a soft shadow. Unused by the Native Mac
+    /// look, whose selection is a solid fill; kept for hosts that raise rows.
     pub raised: bool,
+    /// The row the arrow keys are on: it carries the focus ring, not only
+    /// the hover wash, so keyboard focus can be seen (look review, finding 5).
+    pub keyboard: bool,
+    /// The selected row, drawn in the accent fill while the window is key.
+    pub selected: bool,
 }
 
 impl RowColors {
-    /// Only unread conversations read in full contrast, so they stand out from
-    /// the rest: read rows recede to faded secondary text and muted ones further still.
-    /// Hover and selection bring a row back to full contrast.
+    /// Unread conversations stand out by weight (bold, in the primary color);
+    /// read and muted ones keep the full secondary color, which reads at 4.5:1
+    /// on the list (look review, finding 1). Muted rows carry a muted mark
+    /// instead of fading. The selected row is a solid accent fill with white
+    /// text while the window is key, and neutral grey behind other windows
+    /// (finding 2).
     pub fn new(selected: bool, hovered: bool, activity: &RowActivity) -> Self {
         if selected {
-            let background: Hsla = rgb(sidebar_card_bg()).into();
+            let background: Hsla = rgb(crate::views::sidebar_selected_bg()).into();
             return Self {
-                primary: rgb(text_primary()).into(),
-                secondary: rgb(text_secondary()).into(),
+                primary: rgb(crate::views::sidebar_selected_fg()).into(),
+                secondary: crate::views::sidebar_selected_secondary(),
                 background: Some(background),
                 surface: background,
-                raised: true,
+                raised: false,
+                keyboard: false,
+                selected: crate::views::window_is_active(),
             };
         }
-        let background = hovered.then(|| rgb(sidebar_hover_bg()).into());
-        let (primary, secondary) = if hovered || activity.is_unread() {
-            (rgb(text_primary()).into(), rgb(text_secondary()).into())
-        } else if activity.muted {
-            let faded = tint(text_secondary(), MUTED_ROW_OPACITY);
-            (faded, faded)
+        let background = hovered.then(crate::views::sidebar_hover_fill);
+        let primary = if hovered || activity.is_unread() {
+            rgb(text_primary()).into()
         } else {
-            let faded = tint(text_secondary(), READ_ROW_OPACITY);
-            (faded, faded)
+            rgb(text_secondary()).into()
         };
         Self {
             primary,
-            secondary,
+            secondary: rgb(text_secondary()).into(),
             background,
-            surface: background.unwrap_or_else(|| rgb(sidebar_bg()).into()),
+            surface: crate::views::sidebar_surface(),
             raised: false,
+            keyboard: false,
+            selected: false,
         }
+    }
+
+    /// Marks the row the arrow keys are on.
+    pub fn with_keyboard_focus(mut self, focused: bool) -> Self {
+        self.keyboard = focused;
+        self
+    }
+
+    /// The keyboard ring for this row: the accent ring, or the selected row's
+    /// text color on the selected row, whose fill is the accent itself.
+    pub fn focus_ring(&self) -> Vec<gpui_kit::BoxShadow> {
+        let mut ring = crate::views::focus_ring_inset();
+        if self.selected {
+            ring.color = rgb(crate::views::sidebar_selected_fg()).into();
+        }
+        vec![ring]
     }
 }
 
 /// Unread state of a row. Mentions earn an "@" badge, every unread message in a
-/// direct conversation a count; other unread activity is a quiet dot. Muted
-/// conversations keep only their mentions.
+/// direct conversation a count; other unread activity is the bold name alone.
+/// Muted conversations keep only their mentions.
 pub(super) struct RowActivity {
-    unread: u32,
     badge: u32,
     mention: bool,
     muted: bool,
     is_unread: bool,
+    /// The badge asks for attention (red); otherwise it is a neutral count,
+    /// as on the Threads row.
+    attention: bool,
 }
 
 impl RowActivity {
     pub fn of(row: &SidebarRow) -> Self {
         let direct = matches!(row.route, Route::DirectMessage { .. });
         Self {
-            unread: row.unread_count,
             badge: if direct {
                 row.unread_count.max(row.mention_count)
             } else {
@@ -204,6 +224,7 @@ impl RowActivity {
             mention: !direct,
             muted: row.muted,
             is_unread: row.is_unread(),
+            attention: true,
         }
     }
 
@@ -211,42 +232,81 @@ impl RowActivity {
         self.is_unread
     }
 
-    /// Trailing badge or dot. The selected row shows neither: it is being read.
+    /// Whether the row is muted, so it carries the muted mark.
+    pub fn is_muted(&self) -> bool {
+        self.muted
+    }
+
+    /// Trailing badge. The selected row shows none: it is being read.
+    ///
+    /// Look review, finding 3: one attention red, only for what needs you (a
+    /// mention, keeping its "@" so it does not rely on color, or a direct
+    /// message's count). Other unread channel activity is carried by the bold
+    /// name alone, with no dot.
     pub fn indicator(&self, selected: bool) -> Option<AnyElement> {
-        if selected {
+        if selected || self.badge == 0 {
             return None;
         }
-        if self.badge > 0 {
-            return Some(
-                div()
-                    .flex_shrink_0()
-                    .h(typography::font_px(16.))
-                    .min_w(typography::font_px(16.))
-                    .px(px(5.))
-                    .rounded_full()
-                    .bg(rgb(accent_strong()))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_size(typography::font_px(11.))
-                    .line_height(typography::font_px(16.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(0xffffff))
-                    .child(badge_label(self.badge, self.mention))
-                    .into_any_element(),
-            );
-        }
-        (self.unread > 0 && !self.muted).then(|| {
+        let (fill, label) = if self.attention {
+            (crate::views::attention_bg(), 0xffffff)
+        } else {
+            (text_primary(), crate::views::sidebar_bg())
+        };
+        Some(
             div()
                 .flex_shrink_0()
-                .mx(px(5.))
-                .w(px(6.))
-                .h(px(6.))
+                .h(typography::font_px(16.))
+                .min_w(typography::font_px(16.))
+                .px(px(5.))
                 .rounded_full()
-                .bg(rgb(text_secondary()))
-                .into_any_element()
-        })
+                .bg(rgb(fill))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(typography::font_px(11.))
+                .line_height(typography::font_px(16.))
+                .font_weight(FontWeight::BOLD)
+                .text_color(rgb(label))
+                .child(badge_label(self.badge, self.mention))
+                .into_any_element(),
+        )
     }
+}
+
+/// The "#" that leads a team channel's row, in the row's text color.
+pub(super) fn channel_hash(colors: &RowColors, size: f32) -> AnyElement {
+    div()
+        .size(px(size))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(icon_asset(
+            "assets/icons/hash.svg",
+            15.,
+            hsla_to_rgb(colors.surface.blend(colors.secondary)),
+        ))
+        .into_any_element()
+}
+
+/// The muted mark after a muted conversation's name: a bell with a slash, in
+/// the row's secondary color, so muted reads as a state rather than as faded
+/// text.
+pub(super) fn muted_mark(color: Hsla) -> AnyElement {
+    div()
+        .id("sidebar-muted-mark")
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .child(
+            svg()
+                .path("assets/icons/bell-off.svg")
+                .size(px(12.))
+                .flex_shrink_0()
+                .text_color(color),
+        )
+        .tooltip(SidebarTooltip::single_line("Muted".into()))
+        .into_any_element()
 }
 
 /// Badge text: "@" for one mention, "@3" for more; a plain count otherwise.
@@ -303,6 +363,7 @@ impl CompactRow<'_> {
             .cursor_pointer()
             .when_some(colors.background, |row, background| row.bg(background))
             .when(colors.raised, |row| row.shadow(sidebar_card_shadow()))
+            .when(colors.keyboard, |row| row.shadow(colors.focus_ring()))
             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                 this.sidebar_set_row_hovered(hover_id.clone(), *hovered, cx);
             }))
@@ -325,6 +386,9 @@ impl CompactRow<'_> {
                     .text_size(typography::font_px(ROW_TEXT_SIZE_PX))
                     .child(TruncatedLine::new(title)),
             )
+            .when(activity.is_muted(), |row| {
+                row.child(muted_mark(colors.secondary))
+            })
             .when_some(activity.indicator(selected), |row, indicator| {
                 row.child(indicator)
             })
@@ -665,7 +729,8 @@ impl Sidebar {
             .flex()
             .flex_col()
             .px(px(SIDEBAR_PADDING_PX))
-            .bg(crate::views::sidebar_surface())
+            // No fill: the main window paints the list's tint behind the
+            // whole window, see-through to the desktop where it may be.
             .overflow_hidden()
             .text_color(rgb(text_primary()))
             .child(Self::render_title_bar_row(
@@ -735,11 +800,11 @@ impl Sidebar {
     ) -> AnyElement {
         let count = u32::try_from(state.with_new_replies).unwrap_or(u32::MAX);
         let activity = RowActivity {
-            unread: count,
             badge: count,
             mention: false,
             muted: false,
             is_unread: count > 0,
+            attention: false,
         };
         let colors = RowColors::new(selected, hovered, &activity);
         let emphasized = !selected && activity.is_unread();

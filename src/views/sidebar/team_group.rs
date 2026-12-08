@@ -5,7 +5,7 @@ use super::{
 use crate::views::typography;
 use crate::{
     domain::{conversation::ConversationGroup, ids::SidebarSectionId},
-    views::{accent, avatar::Avatar, sidebar_hover_bg, text_primary},
+    views::{accent, avatar::Avatar, sidebar_hover_fill, text_primary},
 };
 use gpui_kit::{
     AnyElement, AppContext, Context, InteractiveElement, IntoElement, ParentElement, SharedString,
@@ -47,7 +47,7 @@ impl TeamHeader<'_> {
             .text_size(typography::font_px(TEAM_TEXT_PX))
             .text_color(rgb(text_primary()))
             .cursor_pointer()
-            .hover(|style| style.bg(rgb(sidebar_hover_bg())))
+            .hover(|style| style.bg(sidebar_hover_fill()))
             .on_click(
                 cx.listener(move |this, _, _, cx| {
                     this.sidebar_toggle_section(toggle_id.clone(), cx)

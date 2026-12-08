@@ -86,6 +86,7 @@ impl PreviewRow<'_> {
             .when(colors.raised, |row| {
                 row.shadow(crate::views::sidebar_card_shadow())
             })
+            .when(colors.keyboard, |row| row.shadow(colors.focus_ring()))
             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                 this.sidebar_set_row_hovered(hover_id.clone(), *hovered, cx);
             }))
@@ -121,6 +122,9 @@ impl PreviewRow<'_> {
                                     .line_height(typography::font_px(TITLE_LINE_PX))
                                     .child(TruncatedLine::new(title)),
                             )
+                            .when(activity.is_muted(), |line| {
+                                line.child(super::muted_mark(colors.secondary))
+                            })
                             .when_some(time, |line, time| {
                                 line.child(
                                     div()
@@ -247,7 +251,7 @@ pub(super) fn title_segments(
         text: label,
         color: colors.primary,
         weight: if emphasized {
-            FontWeight::SEMIBOLD
+            FontWeight::BOLD
         } else {
             FontWeight::NORMAL
         },

@@ -128,7 +128,7 @@ pub(crate) fn composer_field(
         .relative()
         .w_full()
         .min_h(px(40.))
-        .rounded(px(8.))
+        .rounded(px(12.))
         .border_1()
         .border_color(rgb(field_border()))
         .bg(fill)
@@ -299,14 +299,10 @@ pub(crate) const COMPOSER_BOTTOM_INSET_PX: f32 = 16.;
 /// The row under the conversation composer that says who is typing.
 const TYPING_SLOT_HEIGHT_PX: f32 = 18.;
 
-/// The composer field's fill: the window's white in light mode, a raised
-/// field in dark mode where the panel is already dark.
+/// The composer field's fill: a soft raised box in both themes, as in the
+/// Native Mac look.
 pub(crate) fn composer_fill() -> Hsla {
-    if is_dark_theme() {
-        rgb(field_bg()).into()
-    } else {
-        rgb(crate::views::main_bg()).into()
-    }
+    rgb(field_bg()).into()
 }
 
 fn at_icon_sized(color: u32) -> AnyElement {

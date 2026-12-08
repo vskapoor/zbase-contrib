@@ -18,6 +18,8 @@ pub fn run() {
 
     application.run(|cx| {
         gpui_kit::init(cx);
+        // Geist as the interface font, before any window opens.
+        crate::app::fonts::install(cx);
         // On platforms without a Dock/Menu affordance, quit when the last window closes.
         if !cfg!(target_os = "macos") {
             cx.on_window_closed(|cx, _| {

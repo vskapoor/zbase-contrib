@@ -10,7 +10,7 @@ use crate::{
     models::sidebar_model::{GroupedListing, SidebarModel, SidebarRow, SidebarSection, TeamsItem},
     views::{
         accent, accent_strong, scroll_edge_fade, scroll_edge_fade_bottom, sidebar_card_shadow,
-        sidebar_hover_bg, sidebar_splitter_bg, sidebar_surface, text_secondary, tint,
+        sidebar_hover_fill, sidebar_splitter_bg, sidebar_surface, text_secondary, tint,
     },
 };
 use gpui_kit::prelude::FluentBuilder;
@@ -393,7 +393,7 @@ fn section_header<H: SidebarHost>(section: &SidebarSection, cx: &mut Context<H>)
         .px(px(ROW_INSET_PX))
         .rounded(px(6.))
         .cursor_pointer()
-        .hover(|style| style.bg(rgb(sidebar_hover_bg())))
+        .hover(|style| style.bg(sidebar_hover_fill()))
         .on_click(cx.listener(move |this, _, _, cx| {
             this.sidebar_toggle_section(section_id.clone(), cx);
         }))

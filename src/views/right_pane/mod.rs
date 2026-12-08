@@ -175,6 +175,9 @@ impl RightPaneHost {
             .flex_shrink_0()
             .h_full()
             .flex()
+            // A floating rounded panel, like the conversation beside it.
+            .rounded(px(crate::views::PANEL_RADIUS_PX))
+            .shadow(crate::views::panel_shadow())
             .overflow_hidden()
             .child(
                 div()
@@ -182,9 +185,6 @@ impl RightPaneHost {
                     .flex_shrink_0()
                     .h_full()
                     .bg(crate::views::right_pane_surface())
-                    // 1px hairline between the conversation and the pane.
-                    .border_l_1()
-                    .border_color(rgb(border()))
                     .cursor(CursorStyle::ResizeColumn)
                     .id("thread-pane-resize-handle")
                     // The edge takes focus on a click; then Left and Right

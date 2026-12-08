@@ -145,7 +145,8 @@ fn render_row<H: SidebarRowHost>(
     let route_key = row.route.label();
     let row_id = format!("sidebar-recent-{route_key}");
     let is_hovered = hovered == Some(row_id.as_str()) || highlighted == Some(&row.route);
-    let colors = RowColors::new(selected, is_hovered, &activity);
+    let colors = RowColors::new(selected, is_hovered, &activity)
+        .with_keyboard_focus(highlighted == Some(&row.route) && crate::views::window_is_active());
     let team_label = recent.team_label(ambiguous).map(str::to_owned);
     let emphasized = activity.is_unread() && !selected;
     match look {
@@ -175,22 +176,23 @@ fn render_row<H: SidebarRowHost>(
             .render(cx)
         }
         RowLook::Compact | RowLook::Channel => {
-            let label = if recent.is_channel {
-                format!("#{}", row.label)
-            } else {
-                row.label.clone()
-            };
+            // Look review, finding 4: a quiet "#" in the row's own color
+            // leads a team channel, not its team's colored mark; the team is
+            // the grey suffix. The "#" still opens the team's details.
+            let label = row.label.clone();
             let leading = match &row.team {
-                Some(team) => Avatar::render_team(
-                    &team.display_name,
-                    team_asset(avatars, &team.id),
-                    ROW_AVATAR_SIZE_PX,
-                ),
-                None => {
+                Some(_) if recent.is_channel => super::channel_hash(&colors, ROW_AVATAR_SIZE_PX),
+                _ => {
                     Sidebar::leading_element(row, &route_key, avatars, &colors, ROW_AVATAR_SIZE_PX)
                 }
             };
             let leading = team_logo_link(leading, row, &row_id, cx);
+            // With no team mark in front, every team channel names its team.
+            let team_label = if recent.is_channel && !recent.secondary.is_empty() {
+                Some(recent.secondary.clone())
+            } else {
+                team_label
+            };
             CompactRow {
                 id: row_id,
                 row,

@@ -11,8 +11,9 @@ use crate::{
     },
     services::status_item,
     views::{
-        app_window::AppWindow, shell_border, sidebar, sidebar::SidebarRowHost, sidebar_surface,
-        subtle_surface, text_primary, text_secondary, with_theme, with_window_active,
+        app_window::AppWindow, shell_border, sidebar, sidebar::SidebarRowHost,
+        sidebar_surface_solid, subtle_surface, text_primary, text_secondary, with_theme,
+        with_window_active,
     },
 };
 use gpui_kit::prelude::FluentBuilder;
@@ -211,7 +212,8 @@ impl Render for MenubarPanel {
                         .rounded(px(10.))
                         .border_1()
                         .border_color(shell_border())
-                        .bg(sidebar_surface())
+                        // Its own window, never see-through.
+                        .bg(sidebar_surface_solid())
                         .text_color(rgb(text_primary()))
                         .when(rows.is_empty(), |panel| {
                             panel.child(

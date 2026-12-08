@@ -151,7 +151,7 @@ impl Focusable for SettingsWindow {
 /// Window fill behind the grouped rows: a step darker than the groups in light,
 /// a step below them in dark, like System Settings.
 fn window_bg() -> u32 {
-    if is_dark_theme() { 0x1e1e1e } else { 0xf2f4f7 }
+    if is_dark_theme() { 0x1c1b20 } else { 0xf2f0f5 }
 }
 
 impl Render for SettingsWindow {

@@ -86,7 +86,11 @@ impl MainPanelHost {
                 panel.flex_none().flex_basis(px(width)).w(px(width))
             })
             .min_w(px(MAIN_PANEL_MIN_WIDTH_PX))
-            .h_full()
+            // A floating rounded panel over the list's tint, with a soft shadow.
+            .my(px(crate::views::PANEL_GAP_PX))
+            .mr(px(crate::views::SHELL_GAP_PX))
+            .rounded(px(crate::views::PANEL_RADIUS_PX))
+            .shadow(crate::views::panel_shadow())
             .flex()
             .flex_col()
             .bg(content_surface())

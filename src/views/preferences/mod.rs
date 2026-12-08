@@ -838,11 +838,12 @@ fn theme_tile(
 /// lines and a composer, in fixed light or dark colors.
 fn mini_window(dark: bool) -> AnyElement {
     let (window, sidebar, line, field, field_line) = if dark {
-        (0x191919, 0x202020, 0x4a4a4a, 0x202020, 0x3b3b3b)
+        (0x1e1e21, 0x1c1b20, 0x4a4a50, 0x26262a, 0x3a3a40)
     } else {
-        (0xffffff, 0xf2f4f7, 0xd9dce1, 0xf5f6f8, 0xd6d9de)
+        (0xffffff, 0xf2f0f5, 0xd9d9de, 0xf6f6f8, 0xdcdce1)
     };
-    let selected = if dark { 0x2b4a85 } else { 0x3663ea };
+    // Slackbase's ember, as the selected row is drawn in both themes.
+    let selected = 0xc2410c;
     let bar = |width: f32, color: u32| div().h(px(3.)).w(px(width)).rounded_full().bg(rgb(color));
     div()
         .size_full()

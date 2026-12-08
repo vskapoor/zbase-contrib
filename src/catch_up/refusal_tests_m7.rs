@@ -2046,7 +2046,10 @@ fn m7_16_the_overlay_in_a_narrow_window() {
     let choice = PaneWidthChoice::from_saved(Some(900.0));
     let layout = choice.layout(800.0, 360.0);
     assert!(layout.overlay);
-    assert_eq!(layout.width, 440.0_f32.min(OVERLAY_MAX_WIDTH_PX));
+    assert_eq!(
+        layout.width,
+        (800.0 - 360.0 - SHELL_GAP_PX).min(OVERLAY_MAX_WIDTH_PX)
+    );
     let layout = choice.layout(1000.0, 236.0);
     assert!(layout.overlay);
     assert_eq!(layout.width, OVERLAY_MAX_WIDTH_PX);
@@ -2072,13 +2075,16 @@ fn m7_14_a_remembered_width_too_wide_is_fitted_and_the_choice_kept() {
 /// the choice; the narrower list gives it back.
 #[test]
 fn a_list_width_change_refits_and_keeps_the_choice() {
+    // 1,420 leaves room for 600 beside the narrow list and its gaps, and not
+    // beside the wide one.
     let choice = PaneWidthChoice::from_saved(Some(600.0));
-    assert_eq!(choice.layout(1_400.0, 236.0).width, 600.0);
+    assert_eq!(choice.layout(1_420.0, 236.0).width, 600.0);
     assert_eq!(
-        choice.layout(1_400.0, 360.0).width,
-        pane_room(1_400.0, 360.0)
+        choice.layout(1_420.0, 360.0).width,
+        pane_room(1_420.0, 360.0)
     );
-    assert_eq!(choice.layout(1_400.0, 236.0).width, 600.0);
+    assert!(pane_room(1_420.0, 360.0) < 600.0);
+    assert_eq!(choice.layout(1_420.0, 236.0).width, 600.0);
     assert_eq!(choice.chosen(), 600.0);
 }
 

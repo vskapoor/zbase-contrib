@@ -6369,7 +6369,9 @@ impl AppWindow {
         }
         let viewport = window.viewport_size();
         let width = f32::from(viewport.width);
-        let required = self.models.sidebar.width_px + crate::views::MAIN_PANEL_MIN_WIDTH_PX;
+        let required = self.models.sidebar.width_px
+            + crate::views::MAIN_PANEL_MIN_WIDTH_PX
+            + crate::views::SHELL_GAP_PX;
         if width + 1. >= required {
             return;
         }
@@ -6385,7 +6387,8 @@ impl AppWindow {
             });
         } else {
             let fitted =
-                (width - crate::views::MAIN_PANEL_MIN_WIDTH_PX).max(crate::views::SIDEBAR_WIDTH_PX);
+                (width - crate::views::MAIN_PANEL_MIN_WIDTH_PX - crate::views::SHELL_GAP_PX)
+                    .max(crate::views::SIDEBAR_WIDTH_PX);
             if fitted < self.models.sidebar.width_px {
                 self.models.set_sidebar_width(fitted);
                 self.sync_sidebar_view_state(cx);
@@ -11303,6 +11306,19 @@ impl Render for AppWindow {
             }
             self.clear_sidebar_hover_tooltip(cx);
         }
+        // Native Mac look: the list is see-through to the blurred desktop
+        // unless the Mac's Reduce transparency is on (then every surface is
+        // solid). Follows the setting while the app runs.
+        let translucent = crate::app::transparency::main_window_translucent();
+        if crate::views::set_main_window_translucent(translucent) != translucent {
+            window.set_background_appearance(if translucent {
+                gpui_kit::WindowBackgroundAppearance::Blurred
+            } else {
+                gpui_kit::WindowBackgroundAppearance::Opaque
+            });
+            self.sync_sidebar_view_state(cx);
+            window.refresh();
+        }
         let resolved_theme = resolve_theme(&self.models.settings.theme_mode, window.appearance());
         let theme_changed = self.resolved_theme != resolved_theme;
         self.resolved_theme = resolved_theme;
@@ -11427,9 +11443,13 @@ impl Render for AppWindow {
                         pane_edge_focused,
                         cx,
                     );
+                    // A floating panel: the gap on its right and above and
+                    // below it, the conversation's own gap on its left.
                     div()
                         .h_full()
-                        .w(px(shell_layout.pane_width))
+                        .w(px(shell_layout.pane_width + SHELL_GAP_PX))
+                        .pr(px(SHELL_GAP_PX))
+                        .py(px(crate::views::PANEL_GAP_PX))
                         .flex_shrink_0()
                         .when(shell_layout.overlay_right_pane, |pane| {
                             pane.absolute()
@@ -11456,8 +11476,10 @@ impl Render for AppWindow {
                     .size_full()
                     .relative()
                     .flex()
-                    // No fill here: each pane paints its own, and the sidebar's is
-                    // translucent over the window's blurred backdrop.
+                    // The list's tint fills the window, see-through to the
+                    // blurred desktop where the window allows; the conversation
+                    // and the right pane float over it as opaque panels.
+                    .bg(crate::views::sidebar_surface())
                     .overflow_hidden()
                     .track_focus(&self.focus_handle)
                     .key_context("Workspace")
@@ -11612,9 +11634,8 @@ impl Render for AppWindow {
                                 .right_0()
                                 .w(px(RIGHT_PANE_RESIZE_HANDLE_WIDTH_PX))
                                 .h_full()
-                                // 1px hairline where the sidebar meets the conversation.
-                                .border_r_1()
-                                .border_color(shell_border())
+                                // No hairline: the conversation floats beside
+                                // the list as its own panel.
                                 .cursor(CursorStyle::ResizeColumn)
                                 .id("sidebar-resize-handle")
                                 .flex_shrink_0()
@@ -13736,28 +13757,33 @@ mod tests {
     fn the_pane_is_drawn_at_the_chosen_width_fitted_to_the_room_and_floats_only_without_room() {
         let mode = RightPaneMode::Details;
         // A remembered width that no longer fits is drawn fitted, inline.
+        // Each floating panel keeps a gap on its right.
+        let gap = crate::views::SHELL_GAP_PX;
         let fitted = shell_layout(&mode, 900., 240., 1200.);
         assert!(fitted.show_right_pane && !fitted.overlay_right_pane);
-        assert_eq!(fitted.pane_width, 400.);
+        assert_eq!(fitted.pane_width, 400. - 2. * gap);
         // The window is asked for the chosen width, not the fitted one.
-        assert_eq!(fitted.min_shell_width, 240. + 560. + 900.);
+        assert_eq!(fitted.min_shell_width, 240. + 560. + 900. + 2. * gap);
         // No room for 280 beside the list and the conversation's minimum:
         // it floats, at most 520, and never over the list.
         let floating = shell_layout(&mode, 900., 360., 800.);
         assert!(floating.overlay_right_pane);
-        assert_eq!(floating.pane_width, 440.);
+        assert_eq!(floating.pane_width, 440. - gap);
         // Closed: nothing shows, the width drawn is still worked out (it is
         // used while a closing pane slides away).
         let closed = shell_layout(&RightPaneMode::Hidden, 900., 240., 1200.);
         assert!(!closed.show_right_pane && !closed.overlay_right_pane);
-        assert_eq!(closed.pane_width, 400.);
+        assert_eq!(closed.pane_width, 400. - 2. * gap);
     }
 
     #[test]
     fn right_pane_resize_preserves_width_limits() {
         assert_eq!(constrained_right_pane_width(100.0, 240.0, 1440.0), 280.0);
         // The old fixed 520 ceiling is gone: the room left is the limit.
-        assert_eq!(constrained_right_pane_width(900.0, 240.0, 1440.0), 640.0);
+        assert_eq!(
+            constrained_right_pane_width(900.0, 240.0, 1440.0),
+            640.0 - 2.0 * crate::views::SHELL_GAP_PX
+        );
         assert_eq!(constrained_right_pane_width(520.0, 240.0, 1440.0), 520.0);
         // No room for three columns: the pane floats, at most 520 wide.
         let floating = shell_layout(&RightPaneMode::Thread, 520.0, 240.0, 800.0);
@@ -13930,7 +13956,10 @@ mod tests {
         ] {
             let small = super::shell_layout(&mode, 360., 200., 780.);
             assert!(small.show_right_pane && small.overlay_right_pane);
-            assert_eq!(small.min_shell_width, 1120.);
+            assert_eq!(
+                small.min_shell_width,
+                1120. + 2. * crate::views::SHELL_GAP_PX
+            );
             let wide = super::shell_layout(&mode, 360., 200., 1400.);
             assert!(wide.show_right_pane && !wide.overlay_right_pane);
         }
