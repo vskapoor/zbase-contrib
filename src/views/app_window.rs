@@ -11464,8 +11464,10 @@ impl Render for AppWindow {
             crate::views::FocusedPanel::None
         });
         if crate::views::set_main_window_translucent(translucent) != translucent {
+            // Transparent, not GPUI's plain blur: macOS's own sidebar material
+            // (set below) shows through the list.
             window.set_background_appearance(if translucent {
-                gpui_kit::WindowBackgroundAppearance::Blurred
+                gpui_kit::WindowBackgroundAppearance::Transparent
             } else {
                 gpui_kit::WindowBackgroundAppearance::Opaque
             });
@@ -11475,6 +11477,18 @@ impl Render for AppWindow {
         let resolved_theme = resolve_theme(&self.models.settings.theme_mode, window.appearance());
         let theme_changed = self.resolved_theme != resolved_theme;
         self.resolved_theme = resolved_theme;
+        // The list's sidebar material, in the app's own light or dark; acts
+        // only when either changes.
+        crate::app::platform::set_list_material(
+            window,
+            if translucent {
+                crate::app::platform::ListMaterial::Sidebar {
+                    dark: resolved_theme == crate::app::theme::ThemeVariant::Dark,
+                }
+            } else {
+                crate::app::platform::ListMaterial::Off
+            },
+        );
         if theme_changed {
             self.sync_sidebar_view_state(cx);
             // The custom palette uses scoped thread-local values. Invalidate all
@@ -13944,7 +13958,14 @@ mod tests {
             RightPaneMode::Thread,
             RightPaneMode::Profile(UserId::new("alice")),
         ] {
-            for viewport in [1100.0, 1200.0, 1440.0] {
+            // The narrowest window with room for three columns: the list, the
+            // conversation at its minimum, the pane at its minimum and the two
+            // panel gaps (1104 with Slackbase's 12 pt gaps).
+            let narrowest = 240.0
+                + crate::views::MAIN_PANEL_MIN_WIDTH_PX
+                + crate::views::pane_width::PANE_MIN_WIDTH_PX
+                + 2.0 * crate::views::SHELL_GAP_PX;
+            for viewport in [narrowest, 1200.0, 1440.0] {
                 let width = constrained_right_pane_width(520.0, 240.0, viewport);
                 let layout = shell_layout(&mode, width, 240.0, viewport);
                 assert!(layout.show_right_pane);
