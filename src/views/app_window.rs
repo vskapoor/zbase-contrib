@@ -134,7 +134,7 @@ const TEXT_INPUT_SYNC_DEFER_WINDOW: Duration = Duration::from_millis(280);
 const MARK_READ_THROTTLE: Duration = Duration::from_millis(1200);
 /// Decoded GIF/video previews kept at once; more only while more than this are
 /// on screen together (see [`VideoPreviewCache`]).
-const MAX_VIDEO_PREVIEWS: usize = 3;
+const MAX_VIDEO_PREVIEWS: usize = 1;
 /// Rows past each edge of the timeline viewport whose videos are decoded ahead,
 /// so a GIF is usually moving by the time it scrolls into view.
 const VIDEO_PREVIEW_ROW_MARGIN: usize = 2;
@@ -13804,6 +13804,41 @@ mod tests {
         message::{ChatEvent, MessageFragment, MessageRecord, MessageSendState},
     };
     use crate::models::{navigation_model::RightPaneMode, overlay_model::OverlayModel};
+
+    /// The owner chose to keep one decoded GIF beyond those on screen (8
+    /// December 2026: "A. or even 1."): scrolling past GIFs two at a time,
+    /// both on screen always stay and at most the two on screen are kept.
+    #[test]
+    fn one_gif_is_kept_and_every_gif_on_screen_stays() {
+        use std::{collections::HashSet, sync::Arc};
+
+        use gpui_kit::RenderImage;
+        use image::{Frame, RgbaImage};
+
+        use crate::views::video_preview_cache::VideoPreviewCache;
+
+        assert_eq!(super::MAX_VIDEO_PREVIEWS, 1);
+        let mut cache = VideoPreviewCache::new(super::MAX_VIDEO_PREVIEWS);
+        let gif = || Arc::new(RenderImage::new(vec![Frame::new(RgbaImage::new(2, 2))]));
+        for top in 0..8 {
+            let on_screen: HashSet<String> = [top, top + 1].map(|i| i.to_string()).into();
+            cache.set_on_screen(on_screen.clone());
+            for key in &on_screen {
+                if cache.needs_decode(key) {
+                    cache.insert(key.clone(), gif());
+                }
+            }
+            assert!(
+                on_screen
+                    .iter()
+                    .all(|key| cache.entries().contains_key(key))
+            );
+            assert_eq!(cache.entries().len(), 2);
+        }
+        // Everything scrolled away: one is kept.
+        cache.set_on_screen(HashSet::new());
+        assert_eq!(cache.entries().len(), 1);
+    }
 
     #[test]
     fn right_pane_resize_stays_within_window() {
