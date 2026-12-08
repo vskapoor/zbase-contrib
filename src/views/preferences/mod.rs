@@ -5,6 +5,7 @@
 use crate::catch_up::service::{ASSISTANT_NAME, AssistantStatus, INSTALL_URL, SERVICE_NAME};
 use crate::catch_up::settings::web_search_available;
 use crate::services::notifications_service::{self, NotificationPermission};
+use crate::views::selectable_text::SelectableText;
 use crate::views::typography;
 use crate::{
     domain::user::NameStyle,
@@ -20,7 +21,7 @@ use crate::{
 };
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnyElement, App, BoxShadow, CursorStyle, FontWeight, InteractiveElement, IntoElement,
+    AnyElement, App, BoxShadow, CursorStyle, Entity, FontWeight, InteractiveElement, IntoElement,
     ParentElement, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, WeakEntity, div,
     point, px, rgb,
 };
@@ -31,6 +32,12 @@ const THUMBNAIL_HEIGHT_PX: f32 = 56.;
 
 #[derive(Default)]
 pub struct PreferencesView;
+
+/// The version line at the foot of Settings and whether the keyboard is on it.
+pub struct BuildLine {
+    pub text: Entity<SelectableText>,
+    pub focused: bool,
+}
 
 /// What Settings shows besides the saved preferences: the sidebar order of the
 /// signed-in account and who that account is.
@@ -67,6 +74,7 @@ impl PreferencesView {
         app: &WeakEntity<AppWindow>,
         scroll: &ScrollHandle,
         bring_to_top: Option<SettingsSection>,
+        build_line: &BuildLine,
     ) -> AnyElement {
         let theme_options = [
             (ThemeMode::System, "System"),
@@ -285,15 +293,24 @@ impl PreferencesView {
             "Updates",
             update_settings_rows(&context.updates, app),
         ));
+        // The version line is selectable, so it can be copied into a message.
         sections.push(
             div()
                 .px(px(4.))
+                .flex()
+                .flex_col()
+                .gap(px(2.))
                 .text_size(typography::font_px(12.))
                 .text_color(rgb(text_secondary()))
-                .child(format!(
-                    "zBase {} · Settings are saved on this Mac.",
-                    env!("CARGO_PKG_VERSION")
-                ))
+                .child(
+                    div()
+                        .rounded(px(4.))
+                        .when(build_line.focused, |line| {
+                            line.shadow(vec![crate::views::focus_ring()])
+                        })
+                        .child(build_line.text.clone()),
+                )
+                .child("Settings are saved on this Mac.")
                 .into_any_element(),
         );
 

@@ -9,6 +9,7 @@ actions!(
         ShowActivity,
         OpenPreferences,
         CheckForUpdates,
+        ShowAbout,
         SortSidebarByRecent,
         GroupSidebarByTeam,
         ToggleSidebarUnreadOnly,

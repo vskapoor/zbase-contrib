@@ -1,6 +1,7 @@
 use std::{env, path::PathBuf, process::Command};
 
 fn main() {
+    stamp_build_time();
     println!("cargo:rerun-if-changed=native/updater.m");
     println!("cargo:rerun-if-changed=native/notifications.m");
     println!("cargo:rerun-if-changed=native/status_item.m");
@@ -59,6 +60,27 @@ fn main() {
     println!("cargo:rustc-link-lib=framework=Sparkle");
     println!("cargo:rustc-link-lib=framework=AppKit");
     println!("cargo:rustc-link-arg=-Wl,-rpath,@executable_path/../Frameworks");
+}
+
+/// The moment of the build, in seconds since 1970, for the version line in
+/// Settings. `ZBASE_BUILD_UNIX` overrides it (for repeatable builds). A release
+/// build is stamped again every time, so the line is never older than the
+/// build; a debug build keeps the stamp until the build script itself reruns.
+fn stamp_build_time() {
+    println!("cargo:rerun-if-env-changed=ZBASE_BUILD_UNIX");
+    if env::var("PROFILE").as_deref() == Ok("release") {
+        // A path that never exists makes Cargo rerun this script on every build.
+        println!("cargo:rerun-if-changed=build-stamp-always-rerun");
+    }
+    let seconds = env::var("ZBASE_BUILD_UNIX")
+        .ok()
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .unwrap_or_else(|| {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |elapsed| elapsed.as_secs())
+        });
+    println!("cargo:rustc-env=ZBASE_BUILD_UNIX={seconds}");
 }
 
 #[cfg(windows)]

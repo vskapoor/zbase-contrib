@@ -44,6 +44,7 @@ pub fn run() {
         cx.on_action(|_: &commands::HideApp, cx| cx.hide());
         cx.on_action(|_: &commands::HideOtherApps, cx| cx.hide_other_apps());
         cx.on_action(|_: &commands::ShowAllApps, cx| cx.unhide_other_apps());
+        cx.on_action(|_: &commands::ShowAbout, _| super::about::show_panel());
         cx.set_menus(app_menus());
         // Before the main window, so its first unread count reaches the icon.
         if let Some(mut events) = crate::services::status_item::start() {
@@ -82,16 +83,27 @@ fn app_menus() -> Vec<Menu> {
             disabled: false,
             name: "zBase".into(),
             items: vec![
+                MenuItem::action(
+                    format!("About {}", super::about::app_name()),
+                    commands::ShowAbout,
+                ),
+                MenuItem::separator(),
                 MenuItem::action("Check for Updates…", commands::CheckForUpdates),
                 MenuItem::action("Settings…", commands::OpenPreferences),
                 MenuItem::separator(),
                 MenuItem::os_submenu("Services", SystemMenuType::Services),
                 MenuItem::separator(),
-                MenuItem::action("Hide zBase", commands::HideApp),
+                MenuItem::action(
+                    format!("Hide {}", super::about::app_name()),
+                    commands::HideApp,
+                ),
                 MenuItem::action("Hide Others", commands::HideOtherApps),
                 MenuItem::action("Show All", commands::ShowAllApps),
                 MenuItem::separator(),
-                MenuItem::action("Quit zBase", commands::QuitApp),
+                MenuItem::action(
+                    format!("Quit {}", super::about::app_name()),
+                    commands::QuitApp,
+                ),
             ],
         },
         // The sidebar order and filter; the main window keeps their check marks.
