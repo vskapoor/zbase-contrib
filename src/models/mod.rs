@@ -2894,6 +2894,21 @@ mod tests {
         }
     }
 
+    /// Slackbase: Catch me up and the thread panel share the right-hand slot;
+    /// opening either replaces the other.
+    #[test]
+    fn thread_and_catch_up_share_the_right_hand_slot() {
+        let mut models = AppModels::empty_with_settings(SettingsModel::default());
+        models.set_right_pane(RightPaneMode::CatchUp);
+        assert_eq!(models.navigation.right_pane, RightPaneMode::CatchUp);
+        models.open_thread(MessageId::new("root-1"));
+        assert_eq!(models.navigation.right_pane, RightPaneMode::Thread);
+        assert!(models.thread_pane.open);
+        models.set_right_pane(RightPaneMode::CatchUp);
+        assert_eq!(models.navigation.right_pane, RightPaneMode::CatchUp);
+        assert!(!models.thread_pane.open);
+    }
+
     /// S1 / E6: the palette lists "Catch me up" only while the feature is on.
     #[test]
     fn command_palette_lists_catch_up_only_while_on() {
