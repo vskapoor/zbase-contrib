@@ -170,11 +170,11 @@ impl RowColors {
         let primary = if hovered || activity.is_unread() {
             rgb(text_primary()).into()
         } else {
-            rgb(crate::views::list_secondary_ink()).into()
+            rgb(text_secondary()).into()
         };
         Self {
             primary,
-            secondary: rgb(crate::views::list_secondary_ink()).into(),
+            secondary: rgb(text_secondary()).into(),
             background,
             surface: crate::views::sidebar_surface(),
             raised: false,
@@ -474,7 +474,7 @@ impl ToolbarButton {
             (false, _) => tint(text_secondary(), 0.45),
             (true, true) if ember => rgb(crate::views::link()).into(),
             (true, true) => rgb(text_primary()).into(),
-            (true, false) => rgb(crate::views::list_secondary_ink()).into(),
+            (true, false) => rgb(text_secondary()).into(),
         };
         div()
             .id(id)
@@ -1105,7 +1105,7 @@ impl Sidebar {
             }
             Connectivity::Offline => Some((
                 "Offline",
-                crate::views::list_secondary_ink(),
+                text_secondary(),
                 "Keybase can't be reached · retrying automatically",
             )),
         };
@@ -1206,9 +1206,7 @@ impl Sidebar {
                                                     .gap(px(4.))
                                                     .text_size(typography::font_px(11.))
                                                     .line_height(typography::font_px(14.))
-                                                    .text_color(rgb(
-                                                        crate::views::list_secondary_ink(),
-                                                    ))
+                                                    .text_color(rgb(text_secondary()))
                                                     .tooltip(SidebarTooltip::single_line(
                                                         tooltip.to_string(),
                                                     ))
@@ -1364,7 +1362,7 @@ impl Sidebar {
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(chevron_right_icon(crate::views::list_secondary_ink()))
+                .child(chevron_right_icon(text_secondary()))
                 .into_any_element(),
         }
     }
@@ -1404,7 +1402,7 @@ pub(super) fn disclosure(collapsed: bool, group: SharedString) -> AnyElement {
         })
         .size(px(HEADER_ICON_PX))
         .flex_shrink_0()
-        .text_color(rgb(crate::views::list_secondary_ink()))
+        .text_color(rgb(text_secondary()))
         .when(!collapsed, |chevron| chevron.opacity(0.6))
         .group_hover(group, |style| {
             style.opacity(1.).text_color(rgb(text_primary()))
@@ -1422,7 +1420,7 @@ pub(super) fn list_caption(text: &'static str) -> AnyElement {
         .px_2()
         .py_2()
         .text_size(typography::caption())
-        .text_color(rgb(crate::views::list_secondary_ink()))
+        .text_color(rgb(text_secondary()))
         .child(text)
         .into_any_element()
 }
@@ -1446,7 +1444,7 @@ fn section_label(title: &'static str) -> AnyElement {
         .pl(px(ROW_INSET_PX))
         .text_size(typography::caption())
         .font_weight(FontWeight::SEMIBOLD)
-        .text_color(rgb(crate::views::list_secondary_ink()))
+        .text_color(rgb(text_secondary()))
         .child(title)
         .into_any_element()
 }

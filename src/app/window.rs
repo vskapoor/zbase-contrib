@@ -124,11 +124,10 @@ pub fn open_main_window(cx: &mut App) -> MainWindow {
             appears_transparent: cfg!(target_os = "macos"),
             traffic_light_position: cfg!(target_os = "macos").then_some(point(px(18.), px(18.))),
         }),
-        // Native Mac look: the list shows macOS's sidebar material through
-        // its tint (the main window adds the material as it first draws);
-        // solid with Reduce transparency on, and on other platforms.
+        // Native Mac look: the list shows the blurred desktop through its
+        // tint; solid with Reduce transparency on, and on other platforms.
         window_background: if crate::app::transparency::main_window_translucent() {
-            WindowBackgroundAppearance::Transparent
+            WindowBackgroundAppearance::Blurred
         } else {
             WindowBackgroundAppearance::Opaque
         },
