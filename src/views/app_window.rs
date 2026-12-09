@@ -10,6 +10,7 @@ pub(crate) use top_bar::search_field_width;
 mod unread_jump;
 mod update_notes;
 mod updates;
+mod upload_retry;
 use super::pane_width::{PaneStep, PaneWidthChoice};
 use super::pane_window::{PaneWindowSizing, left_shift_for_width};
 use crate::domain::desktop_notification::{Attention, DesktopNotification};
@@ -3043,15 +3044,14 @@ impl AppWindow {
         target: UploadTarget,
         cx: &mut Context<Self>,
     ) {
-        use std::time::SystemTime;
-        let ts = SystemTime::now()
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .map(|d| d.as_millis())
-            .unwrap_or(0);
-        let path =
-            std::env::temp_dir().join(format!("zbase-paste-{}-{ts}.png", std::process::id(),));
-        if std::fs::write(&path, &bytes).is_ok() {
-            self.open_file_upload_lightbox_with_paths(vec![path], target, cx);
+        // Only this person can read the pasted image; start-up sweeps it once it is old.
+        match crate::util::upload_staging::write_pasted_image(&bytes) {
+            Ok(path) => self.open_file_upload_lightbox_with_paths(vec![path], target, cx),
+            Err(error) => {
+                tracing::warn!(kind = ?error.kind(), "could not keep a pasted image");
+                self.models.push_toast("Couldn't paste this image.", None);
+                self.refresh(cx);
+            }
         }
     }
 
@@ -9054,7 +9054,28 @@ impl AppWindow {
         cx: &mut Context<Self>,
     ) {
         self.clear_hovered_message_immediate(cx);
-        let paths = crate::util::upload_staging::stage_for_upload(paths);
+        // A dropped file may need copying first; a large one must not hold the window.
+        cx.spawn(move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+            let background = cx.background_executor().clone();
+            let mut async_app = cx.clone();
+            async move {
+                let paths = background
+                    .spawn(async move { crate::util::upload_staging::stage_for_upload(paths) })
+                    .await;
+                let _ = this.update(&mut async_app, move |this, cx| {
+                    this.show_file_upload_lightbox(paths, target, cx);
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn show_file_upload_lightbox(
+        &mut self,
+        paths: Vec<PathBuf>,
+        target: UploadTarget,
+        cx: &mut Context<Self>,
+    ) {
         if !self.models.open_file_upload_lightbox(paths, target) {
             return;
         }
@@ -9902,6 +9923,15 @@ impl AppWindow {
             }
             _ => None,
         });
+        if let Some(retry) = self.failed_attachment_retry(&message_id) {
+            // The resend replaces the failed copy rather than sitting beside it.
+            self.dispatch_ui_action(UiAction::DiscardFailedMessage {
+                message_id: message_id.clone(),
+            });
+            self.dispatch_ui_action(retry);
+            self.refresh(cx);
+            return;
+        }
         let Some(retry_text) = retry_text.filter(|text| !text.is_empty()) else {
             return;
         };
