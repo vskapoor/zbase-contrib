@@ -13390,7 +13390,6 @@ fn refreshed_pin_event(
     }
     BackendEvent::PinRefreshFailed {
         conversation_id: conversation_id.clone(),
-        unpinned: expected.is_none(),
     }
 }
 

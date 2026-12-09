@@ -315,7 +315,6 @@ pub enum BackendEvent {
     /// twice, so the banner may be stale until the conversation reloads.
     PinRefreshFailed {
         conversation_id: ConversationId,
-        unpinned: bool,
     },
     MessageReactionApplied {
         conversation_id: ConversationId,

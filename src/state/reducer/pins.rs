@@ -242,12 +242,11 @@ mod tests {
     #[test]
     fn a_stale_banner_after_a_pin_is_said_and_reloaded() {
         let mut state = state_with(Some(TeamRoleKind::Member));
-        for unpinned in [false, true] {
+        for _pin_then_unpin in 0..2 {
             let output = reduce(
                 &mut state,
                 AppEvent::Backend(BackendEvent::PinRefreshFailed {
                     conversation_id: ConversationId::new("team.general"),
-                    unpinned,
                 }),
             );
             assert!(matches!(

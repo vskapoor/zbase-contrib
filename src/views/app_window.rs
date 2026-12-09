@@ -5353,11 +5353,15 @@ impl AppWindow {
                 .is_some_and(|conversation_id| {
                     crate::state::reducer::can_pin_in(snapshot, conversation_id)
                 });
-        self.models.timeline.pinned_message_id = snapshot
+        let pin_state = snapshot
             .timeline
             .conversation_id
             .as_ref()
-            .and_then(|conversation_id| snapshot.backend.conversation_pins.get(conversation_id))
+            .and_then(|conversation_id| snapshot.backend.conversation_pins.get(conversation_id));
+        // Keybase reports an empty state when nothing is pinned, so a
+        // missing entry means not read yet: Pin then asks first.
+        self.models.timeline.pin_state_known = pin_state.is_some();
+        self.models.timeline.pinned_message_id = pin_state
             .and_then(|pinned| pinned.items.first())
             .and_then(|item| item.message_id().cloned());
         self.models.conversation.details = snapshot
@@ -11832,7 +11836,7 @@ impl AppWindow {
         self.clear_hovered_message_immediate(cx);
         match item {
             MessageMenuItem::CopyText => self.copy_message_text(message_id, cx),
-            MessageMenuItem::Pin | MessageMenuItem::ReplacePin => {
+            MessageMenuItem::Pin | MessageMenuItem::ReplacePin | MessageMenuItem::ConfirmPin => {
                 self.pin_message(conversation_id, message_id, cx)
             }
             MessageMenuItem::Unpin => self.unpin_message(conversation_id, message_id, cx),
