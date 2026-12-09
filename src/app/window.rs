@@ -252,6 +252,7 @@ pub fn open_main_window(cx: &mut App) -> MainWindow {
                 sidebar_filter_input,
                 members_filter_input,
                 notification_selects,
+                crate::views::layout_controls::LayoutFocus::new(cx),
             );
             root.right_pane_width_saved = saved_pane_width;
             root.init(window, cx);

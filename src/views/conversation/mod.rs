@@ -13,13 +13,16 @@ use crate::{
     views::{
         accent, accent_soft,
         app_window::AppWindow,
-        avatar::{Avatar, presence_label},
+        avatar::{Avatar, default_avatar_background, presence_label},
         chevron_down_icon, close_icon,
         composer::ComposerPanel,
         content_surface, glass_surface_dark, icon_asset,
         input::TextField,
-        is_dark_theme, pin_icon, search_icon, shell_border, subtle_surface, text_primary,
-        text_secondary,
+        is_dark_theme,
+        layout_controls::{
+            LAYOUT_CONTROL_CONTEXT, LayoutControl, LayoutFocus, keep_focus_on_click,
+        },
+        pin_icon, search_icon, shell_border, subtle_surface, text_primary, text_secondary,
         timeline::TimelineList,
         tint,
         tooltip::{TextTooltip, shortcut_label},
@@ -61,15 +64,22 @@ impl ConversationView {
         connectivity: &Connectivity,
         back_to_threads: bool,
         starred: Option<bool>,
+        // Slackbase (Slack-style layout): the tab showing, the files list
+        // for the Files tab, and the layout controls the keyboard can be on.
+        tab: ConversationTab,
+        files_body: Option<AnyElement>,
+        focused: Option<LayoutControl>,
+        layout_focus: &LayoutFocus,
         cx: &mut Context<AppWindow>,
     ) -> AnyElement {
         let reduced_motion = settings.reduced_motion;
+        let files_body = files_body.filter(|_| tab == ConversationTab::Files);
         // Who is typing is unknown while disconnected; don't show stale news.
         let typing_label = timeline
             .typing_text
             .as_ref()
             .filter(|label| *connectivity == Connectivity::Online && !label.trim().is_empty());
-        let show_jump = show_jump_to_bottom || unseen_message_count > 0;
+        let show_jump = files_body.is_none() && (show_jump_to_bottom || unseen_message_count > 0);
         let jump_label = if unseen_message_count > 0 {
             format!(
                 "{} new message{}",
@@ -132,10 +142,12 @@ impl ConversationView {
             .child(ConversationHeader.render(
                 conversation,
                 right_pane,
-                find_in_chat.open,
                 crate::catch_up::settings::catch_up_commands_available(&settings.catch_up),
                 back_to_threads,
                 starred,
+                tab,
+                focused,
+                layout_focus,
                 cx,
             ))
             .when_some(connection_banner(connectivity, cx), |container, banner| {
@@ -155,7 +167,15 @@ impl ConversationView {
                     .flex()
                     .flex_col()
                     .overflow_hidden()
-                    .child(TimelineList.render(timeline, timeline_list_state, reduced_motion, cx))
+                    .map(|body| match files_body {
+                        Some(files) => body.child(files),
+                        None => body.child(TimelineList.render(
+                            timeline,
+                            timeline_list_state,
+                            reduced_motion,
+                            cx,
+                        )),
+                    })
                     .when(show_jump, |container| {
                         container.child(
                             div()
@@ -463,78 +483,108 @@ fn compact_pinned_preview_text(raw: &str) -> String {
 const HEADER_TITLE_PX: f32 = 21.;
 /// Side of the team or person mark beside the name.
 const HEADER_MARK_PX: f32 = 40.;
+/// Slackbase (Slack-style layout): the member faces' size, and how many show.
+const FACE_PX: f32 = 22.;
+const FACES_SHOWN: usize = 3;
 
-/// One trailing header action: a 28px icon button, optionally with a count.
+/// Slackbase (Slack-style layout, owner 8 December 2026): the conversation's
+/// view, picked by the tabs under its name. Every newly opened conversation
+/// starts on Messages.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ConversationTab {
+    #[default]
+    Messages,
+    Files,
+}
+
+/// One trailing header action. Members draws as stacked faces with the
+/// count; Catch up as a labelled button.
 struct HeaderAction {
-    id: &'static str,
-    icon: &'static str,
+    control: LayoutControl,
     label: &'static str,
     shortcut: &'static str,
     count: Option<u32>,
     active: bool,
-    pane: Option<RightPaneMode>,
+    pane: RightPaneMode,
 }
 
+/// Slackbase (Slack-style layout): the header keeps Members (not in a 1:1)
+/// and Catch up (only while "Summarize what I missed" is on). Find moved to
+/// the top bar's Search, Files to the tabs, and details to the name.
 fn header_actions(
     kind: &ConversationKind,
     member_count: u32,
     right_pane: &RightPaneMode,
-    find_open: bool,
     catch_up_available: bool,
 ) -> Vec<HeaderAction> {
-    let is_dm = matches!(kind, ConversationKind::DirectMessage);
-    let mut actions = vec![HeaderAction {
-        id: "conversation-header-find",
-        icon: "assets/icons/search.svg",
-        label: "Find in conversation",
-        shortcut: "⌘F",
-        count: None,
-        active: find_open,
-        pane: None,
-    }];
-    if !is_dm {
+    let mut actions = Vec::new();
+    if !matches!(kind, ConversationKind::DirectMessage) {
         actions.push(HeaderAction {
-            id: "conversation-header-members",
-            icon: "assets/icons/members.svg",
+            control: LayoutControl::Members,
             label: "Members",
             shortcut: "⇧⌘M",
             count: (member_count > 0).then_some(member_count),
             active: *right_pane == RightPaneMode::Members,
-            pane: Some(RightPaneMode::Members),
+            pane: RightPaneMode::Members,
         });
     }
-    actions.push(HeaderAction {
-        id: "conversation-header-files",
-        icon: "assets/icons/files.svg",
-        label: "Files",
-        shortcut: "⇧⌘F",
-        count: None,
-        active: *right_pane == RightPaneMode::Files,
-        pane: Some(RightPaneMode::Files),
-    });
-    actions.push(HeaderAction {
-        id: "conversation-header-details",
-        icon: "assets/icons/info.svg",
-        label: "Conversation details",
-        shortcut: "⇧⌘D",
-        count: None,
-        active: *right_pane == RightPaneMode::Details,
-        pane: Some(RightPaneMode::Details),
-    });
-    // Only while "Summarize what I missed" is on.
     if catch_up_available {
         actions.push(HeaderAction {
-            id: "conversation-header-catch-up",
-            icon: "assets/icons/catch-up.svg",
+            control: LayoutControl::CatchUp,
             label: "Catch me up",
             shortcut: "⇧⌘U",
             count: None,
             active: *right_pane == RightPaneMode::CatchUp,
-            pane: Some(RightPaneMode::CatchUp),
+            pane: RightPaneMode::CatchUp,
         });
     }
-
     actions
+}
+
+/// The layout controls the conversation's header shows, in Tab order.
+pub(crate) fn header_controls(
+    kind: &ConversationKind,
+    catch_up_available: bool,
+) -> Vec<LayoutControl> {
+    let mut controls = vec![LayoutControl::MessagesTab, LayoutControl::FilesTab];
+    controls.extend(
+        header_actions(kind, 0, &RightPaneMode::Hidden, catch_up_available)
+            .into_iter()
+            .map(|action| action.control),
+    );
+    controls.sort_by_key(|control| {
+        LayoutControl::ORDER
+            .iter()
+            .position(|order| order == control)
+    });
+    controls
+}
+
+/// The faces on the Members button: a few members with their pictures, from
+/// the channel's member list, or the people in a group conversation.
+fn member_faces(conversation: &ConversationModel) -> Vec<(String, Option<String>)> {
+    let from_details = conversation.details.as_ref().map(|details| {
+        let source = if details.member_preview.is_empty() {
+            &details.members
+        } else {
+            &details.member_preview
+        };
+        source
+            .iter()
+            .filter(|member| !member.is_bot)
+            .take(FACES_SHOWN)
+            .map(|member| (member.shown_name().to_string(), member.avatar_asset.clone()))
+            .collect::<Vec<_>>()
+    });
+    match from_details {
+        Some(faces) if !faces.is_empty() => faces,
+        _ => conversation
+            .participant_avatars
+            .iter()
+            .take(FACES_SHOWN)
+            .map(|person| (person.display_name.clone(), person.asset.clone()))
+            .collect(),
+    }
 }
 
 impl ConversationHeader {
@@ -546,12 +596,14 @@ impl ConversationHeader {
         &self,
         conversation: &ConversationModel,
         right_pane: &RightPaneMode,
-        find_open: bool,
         catch_up_available: bool,
         back_to_threads: bool,
         // KB-S2: `Some(starred)` draws the star; `None` (a channel only
         // previewed) leaves it out.
         starred: Option<bool>,
+        tab: ConversationTab,
+        focused: Option<LayoutControl>,
+        layout_focus: &LayoutFocus,
         cx: &mut Context<AppWindow>,
     ) -> AnyElement {
         let kind = &conversation.summary.kind;
@@ -565,63 +617,57 @@ impl ConversationHeader {
         } else {
             conversation.summary.title.clone()
         };
-        let subtitle = Self::subtitle(conversation);
-        let title_content = div()
+        let title_text = div()
             .flex()
-            .flex_col()
+            .items_center()
+            .gap(px(3.))
             .min_w(px(0.))
-            .max_w_full()
+            .px(px(4.))
+            .ml(px(-4.))
+            .rounded(px(7.))
             .child(
                 div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
+                    .text_size(typography::font_px(HEADER_TITLE_PX))
+                    .line_height(typography::font_px(26.))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(rgb(text_primary()))
                     .min_w(px(0.))
-                    .max_w_full()
-                    .child(
-                        div()
-                            .text_size(typography::font_px(HEADER_TITLE_PX))
-                            .line_height(typography::font_px(26.))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(rgb(text_primary()))
-                            .min_w(px(0.))
-                            .truncate()
-                            .child(title),
-                    )
-                    .when(is_channel || is_dm, |row| {
-                        row.child(chevron_down_icon(text_secondary()))
-                    }),
+                    .truncate()
+                    .child(title),
             )
-            // Slackbase: the topic (or presence) as a pill under the title.
-            .when_some(subtitle, |block, subtitle| {
-                block.child(
-                    div().flex().min_w(px(0.)).max_w_full().mt(px(4.)).child(
-                        div()
-                            .min_w(px(0.))
-                            .max_w_full()
-                            .px(px(10.))
-                            .py(px(2.))
-                            .rounded_full()
-                            .bg(rgb(crate::views::panel_alt_bg()))
-                            .text_size(typography::font_px(12.))
-                            .line_height(typography::font_px(16.))
-                            .text_color(rgb(text_primary()))
-                            .whitespace_normal()
-                            .line_clamp(1)
-                            .text_ellipsis()
-                            .child(subtitle),
-                    ),
-                )
+            .when(is_channel || is_dm, |row| {
+                row.child(chevron_down_icon(text_secondary()))
             });
-        // Only the conversation name/subtitle opens the details or profile.
-        // The empty space beside it stays available for window dragging.
+        // The name opens the details (⇧⌘D) or, in a 1:1, the person's
+        // profile. The empty space beside it stays free for window dragging.
         let title_content = if is_channel {
-            div()
+            title_text
                 .id("conversation-header-title")
-                .flex()
-                .min_w(px(0.))
-                .max_w_full()
                 .cursor(CursorStyle::PointingHand)
+                .hover(|style| style.bg(tint(text_primary(), 0.07)))
+                .tooltip(TextTooltip::with_shortcut(
+                    "Channel details".to_string(),
+                    shortcut_label("⇧⌘D"),
+                ))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.toggle_pane(RightPaneMode::Details, window, cx);
+                }))
+                .into_any_element()
+        } else if is_dm {
+            title_text
+                .id("conversation-header-title")
+                .cursor(CursorStyle::PointingHand)
+                .hover(|style| style.bg(tint(text_primary(), 0.07)))
+                .tooltip(TextTooltip::single_line("View profile".to_string()))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.open_dm_header_profile(cx);
+                }))
+                .into_any_element()
+        } else {
+            title_text
+                .id("conversation-header-title")
+                .cursor(CursorStyle::PointingHand)
+                .hover(|style| style.bg(tint(text_primary(), 0.07)))
                 .tooltip(TextTooltip::with_shortcut(
                     "Conversation details".to_string(),
                     shortcut_label("⇧⌘D"),
@@ -629,67 +675,53 @@ impl ConversationHeader {
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.toggle_pane(RightPaneMode::Details, window, cx);
                 }))
-                .child(title_content)
                 .into_any_element()
-        } else if is_dm {
-            div()
-                .id("conversation-header-title")
-                .flex()
-                .min_w(px(0.))
-                .max_w_full()
-                .cursor(CursorStyle::PointingHand)
-                .tooltip(TextTooltip::single_line("View profile".to_string()))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.open_dm_header_profile(cx);
-                }))
-                .child(title_content)
-                .into_any_element()
-        } else {
-            title_content.into_any_element()
         };
+        // Slackbase (Slack-style layout): the topic as grey text on the
+        // name's line (a 1:1 shows the person's presence there instead).
+        let topic = Self::topic_line(conversation);
         let title_row = div()
             .flex_1()
             .flex()
+            .items_center()
+            .gap_3()
             .min_w(px(0.))
+            // G3 (E5): back to the Threads view the person came from.
+            .when(back_to_threads, |row| {
+                row.child(
+                    crate::views::secondary_button("conversation-back-to-threads", "‹ Threads")
+                        .tooltip(TextTooltip::single_line("Back to Threads".to_string()))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_threads_view(window, cx);
+                        })),
+                )
+            })
+            .child(Self::conversation_badge(conversation, cx))
             .child(
                 div()
                     .flex_1()
                     .flex()
                     .items_center()
-                    .gap_3()
+                    .gap(px(4.))
                     .min_w(px(0.))
-                    // G3 (E5): back to the Threads view the person came from.
-                    .when(back_to_threads, |row| {
-                        row.child(
-                            crate::views::secondary_button(
-                                "conversation-back-to-threads",
-                                "‹ Threads",
-                            )
-                            .tooltip(TextTooltip::single_line("Back to Threads".to_string()))
-                            .on_click(cx.listener(
-                                |this, _, window, cx| {
-                                    this.open_threads_view(window, cx);
-                                },
-                            )),
-                        )
-                    })
-                    .child(Self::conversation_badge(conversation, cx))
+                    .child(div().min_w(px(0.)).child(title_content))
                     // KB-S2: the star sits right after the name, as in Slack.
-                    // Slackbase: aligned to the title's line, not centered
-                    // between the title and the topic pill under it.
-                    .child(
-                        div()
-                            .flex()
-                            .items_start()
-                            .gap_1()
-                            .min_w(px(0.))
-                            .child(title_content)
-                            .when_some(starred, |row, starred| {
-                                row.child(Self::star_button(starred, cx))
-                            }),
-                    ),
-            )
-            .into_any_element();
+                    .when_some(starred, |row, starred| {
+                        row.child(Self::star_button(starred, cx))
+                    })
+                    .when_some(topic, |row, topic| {
+                        row.child(
+                            div()
+                                .flex_1()
+                                .min_w(px(40.))
+                                .ml(px(6.))
+                                .text_size(typography::font_px(13.))
+                                .text_color(rgb(text_secondary()))
+                                .truncate()
+                                .child(topic),
+                        )
+                    }),
+            );
 
         let member_count = conversation
             .details
@@ -697,62 +729,48 @@ impl ConversationHeader {
             .map(|details| details.member_count)
             .filter(|count| *count > 0)
             .unwrap_or(conversation.member_count);
-        let actions = header_actions(
-            &conversation.summary.kind,
-            member_count,
-            right_pane,
-            find_open,
-            catch_up_available,
-        );
+        let actions = header_actions(kind, member_count, right_pane, catch_up_available);
+        let faces = member_faces(conversation);
 
-        // Slackbase: a taller header with no rule under it.
         div()
-            .min_h(typography::font_px(72.))
             .flex_shrink_0()
-            .px(px(20.))
-            .py(px(12.))
             .flex()
-            .items_center()
-            .justify_between()
-            .gap_3()
-            .child(title_row)
+            .flex_col()
             .child(
+                // Slackbase: a tall header with no rule under it; the rule
+                // runs under the tabs.
                 div()
+                    .px(px(20.))
+                    .pt(px(12.))
+                    .pb(px(6.))
                     .flex()
-                    .flex_shrink_0()
                     .items_center()
-                    .gap(px(2.))
-                    .children(
-                        actions
-                            .into_iter()
-                            .map(|action| Self::render_action(action, cx)),
+                    .justify_between()
+                    .gap_3()
+                    .child(title_row)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_shrink_0()
+                            .items_center()
+                            .gap(px(6.))
+                            .children(actions.into_iter().map(|action| {
+                                let focused = focused == Some(action.control);
+                                Self::render_action(action, &faces, focused, layout_focus, cx)
+                            })),
                     ),
             )
+            .child(Self::render_tabs(tab, focused, layout_focus, cx))
             .into_any_element()
     }
 
-    /// Channel: team and topic. DM: the other person's presence and status.
-    fn subtitle(conversation: &ConversationModel) -> Option<String> {
-        let topic = conversation.summary.topic.trim();
+    /// The grey text on the name's line: a channel's topic; a 1:1's presence
+    /// and status. A group conversation shows its count on the faces instead.
+    fn topic_line(conversation: &ConversationModel) -> Option<String> {
         match conversation.summary.kind {
             ConversationKind::Channel => {
-                // A single-channel team's title is the team ("bookclub"); its
-                // channel is the quiet descriptor, as in the switcher.
-                let team = if conversation.summary.is_simple_team() {
-                    Some(format!("#{}", conversation.summary.title))
-                } else {
-                    conversation
-                        .summary
-                        .group
-                        .as_ref()
-                        .map(|group| group.display_name.clone())
-                };
-                match (team, topic.is_empty()) {
-                    (Some(team), false) => Some(format!("{team} · {topic}")),
-                    (Some(team), true) => Some(team),
-                    (None, false) => Some(topic.to_string()),
-                    (None, true) => None,
-                }
+                let topic = conversation.summary.topic.trim();
+                (!topic.is_empty()).then(|| topic.to_string())
             }
             ConversationKind::DirectMessage => {
                 let presence = conversation
@@ -772,16 +790,107 @@ impl ConversationHeader {
                     },
                 )
             }
-            ConversationKind::GroupDirectMessage => {
-                let count = conversation
-                    .details
-                    .as_ref()
-                    .map(|details| details.member_count)
-                    .filter(|count| *count > 0)
-                    .unwrap_or(conversation.member_count);
-                (count > 0).then(|| format!("{count} members"))
-            }
+            ConversationKind::GroupDirectMessage => None,
         }
+    }
+
+    /// Slackbase (Slack-style layout): Messages and Files under the name.
+    fn render_tabs(
+        tab: ConversationTab,
+        focused: Option<LayoutControl>,
+        layout_focus: &LayoutFocus,
+        cx: &mut Context<AppWindow>,
+    ) -> AnyElement {
+        let tab_button = |id: &'static str,
+                          this_tab: ConversationTab,
+                          control: LayoutControl,
+                          label: &'static str,
+                          icon: Option<&'static str>,
+                          cx: &mut Context<AppWindow>| {
+            let selected = tab == this_tab;
+            div()
+                .id(id)
+                .track_focus(layout_focus.handle(control))
+                .key_context(LAYOUT_CONTROL_CONTEXT)
+                .map(keep_focus_on_click)
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .px(px(8.))
+                .pt(px(6.))
+                .pb(px(6.))
+                .mb(px(-1.))
+                .border_b_2()
+                .border_color(if selected {
+                    rgb(accent()).into()
+                } else {
+                    gpui_kit::transparent_black()
+                })
+                .rounded_t(px(6.))
+                .text_size(typography::font_px(13.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(if selected {
+                    text_primary()
+                } else {
+                    text_secondary()
+                }))
+                .cursor(CursorStyle::PointingHand)
+                .hover(|style| {
+                    style
+                        .bg(tint(text_primary(), 0.07))
+                        .text_color(rgb(text_primary()))
+                })
+                .when(focused == Some(control), |button| {
+                    button.shadow(vec![crate::views::focus_ring()])
+                })
+                .when(this_tab == ConversationTab::Files, |button| {
+                    button.tooltip(TextTooltip::with_shortcut(
+                        "Files".to_string(),
+                        shortcut_label("⇧⌘F"),
+                    ))
+                })
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.set_conversation_tab(this_tab, window, cx);
+                }))
+                .when_some(icon, |button, icon| {
+                    button.child(icon_asset(
+                        icon,
+                        14.,
+                        if selected {
+                            text_primary()
+                        } else {
+                            text_secondary()
+                        },
+                    ))
+                })
+                .child(label)
+        };
+        div()
+            .flex_shrink_0()
+            .flex()
+            .items_end()
+            .gap(px(2.))
+            .pl(px(18.))
+            .pr(px(16.))
+            .border_b_1()
+            .border_color(shell_border())
+            .child(tab_button(
+                "conversation-tab-messages",
+                ConversationTab::Messages,
+                LayoutControl::MessagesTab,
+                "Messages",
+                None,
+                cx,
+            ))
+            .child(tab_button(
+                "conversation-tab-files",
+                ConversationTab::Files,
+                LayoutControl::FilesTab,
+                "Files",
+                Some("assets/icons/files.svg"),
+                cx,
+            ))
+            .into_any_element()
     }
 
     /// KB-S2: the header's star. Filled in the accent while starred; an
@@ -793,8 +902,6 @@ impl ConversationHeader {
             .id("conversation-header-star")
             .w(px(24.))
             .h(px(24.))
-            // Centers it on the title's 26px line.
-            .mt(typography::font_px(1.))
             .flex_shrink_0()
             .rounded(px(6.))
             .flex()
@@ -814,46 +921,50 @@ impl ConversationHeader {
             .into_any_element()
     }
 
-    fn render_action(action: HeaderAction, cx: &mut Context<AppWindow>) -> AnyElement {
+    fn render_action(
+        action: HeaderAction,
+        faces: &[(String, Option<String>)],
+        focused: bool,
+        layout_focus: &LayoutFocus,
+        cx: &mut Context<AppWindow>,
+    ) -> AnyElement {
         let HeaderAction {
-            id,
-            icon,
+            control,
             label,
             shortcut,
             count,
             active,
             pane,
         } = action;
-        // Slackbase: the member count reads as a pill, in full ink. An open
-        // pane's button is ember on a soft ember fill while the window is key
-        // (4.5:1 or better in both themes), grey otherwise.
-        let pill = count.is_some();
+        // An open pane's button is ember on a soft ember fill while the
+        // window is key (4.5:1 or better in both themes), grey otherwise.
         let ember = active && crate::views::window_is_active();
-        let color = if ember {
+        let ink = if ember {
             crate::views::link()
-        } else if active || pill {
-            text_primary()
         } else {
-            text_secondary()
+            text_primary()
         };
-        div()
+        let is_catch_up = control == LayoutControl::CatchUp;
+        let id = if is_catch_up {
+            "conversation-header-catch-up"
+        } else {
+            "conversation-header-members"
+        };
+        let button = div()
             .id(id)
-            .h(px(28.))
-            .min_w(px(28.))
-            .when(pill, |button| {
-                button
-                    .px(px(10.))
-                    .mr(px(4.))
-                    .border_1()
-                    .border_color(rgb(crate::views::field_border()))
-            })
-            .rounded(px(if pill { 14. } else { 6. }))
+            .track_focus(layout_focus.handle(control))
+            .key_context(LAYOUT_CONTROL_CONTEXT)
+            .map(keep_focus_on_click)
+            .h(px(30.))
+            .flex_shrink_0()
+            .rounded(px(8.))
             .flex()
             .items_center()
-            .justify_center()
-            .gap_1()
+            .gap(px(6.))
             .cursor(CursorStyle::PointingHand)
-            // The pressed fill recedes while the window is in the background.
+            .text_size(typography::font_px(if is_catch_up { 13.5 } else { 13. }))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(rgb(ink))
             .when(ember, |button| button.bg(rgb(crate::views::accent_soft())))
             .when(active && !ember, |button| {
                 button.bg(tint(text_primary(), 0.05))
@@ -861,32 +972,62 @@ impl ConversationHeader {
             .when(!active, |button| {
                 button.hover(|style| style.bg(tint(text_primary(), 0.07)))
             })
+            .when(focused, |button| {
+                button.shadow(vec![crate::views::focus_ring()])
+            })
             .tooltip(TextTooltip::with_shortcut(
                 label.to_string(),
                 shortcut_label(shortcut),
             ))
-            .on_click(cx.listener(move |this, _, window, cx| match &pane {
-                Some(pane) => this.toggle_pane(pane.clone(), window, cx),
-                None => this.toggle_find_in_chat(window, cx),
-            }))
-            .child(icon_asset(
-                if active {
-                    crate::views::selected_icon(icon)
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.toggle_pane(pane.clone(), window, cx);
+            }));
+        if is_catch_up {
+            return button
+                .px(px(10.))
+                .border_1()
+                .border_color(rgb(crate::views::field_border()))
+                .child(icon_asset(
+                    if active {
+                        crate::views::selected_icon("assets/icons/catch-up.svg")
+                    } else {
+                        "assets/icons/catch-up.svg"
+                    },
+                    14.,
+                    accent(),
+                ))
+                .child("Catch up")
+                .into_any_element();
+        }
+        // Members: stacked faces (or the members icon when none are known
+        // yet), then the count.
+        let ring = content_surface();
+        button
+            .pl(px(4.))
+            .pr(px(8.))
+            .map(|button| {
+                if faces.is_empty() {
+                    button.child(icon_asset("assets/icons/members.svg", 16., ink))
                 } else {
-                    icon
-                },
-                16.,
-                color,
-            ))
-            .when_some(count, |button, count| {
-                button.child(
-                    div()
-                        .text_size(typography::font_px(12.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgb(color))
-                        .child(count.to_string()),
-                )
+                    button.child(div().flex().items_center().children(
+                        faces.iter().enumerate().map(|(index, (name, asset))| {
+                            div()
+                                .rounded(px(8.))
+                                .border_2()
+                                .border_color(ring)
+                                .when(index > 0, |face| face.ml(px(-8.)))
+                                .child(Avatar::render(
+                                    name,
+                                    asset.as_deref(),
+                                    FACE_PX,
+                                    default_avatar_background(name),
+                                    text_primary(),
+                                ))
+                        }),
+                    ))
+                }
             })
+            .when_some(count, |button, count| button.child(count.to_string()))
             .into_any_element()
     }
 
@@ -1075,21 +1216,50 @@ mod tests {
             });
         }
     }
+    /// Slackbase (Slack-style layout): the header keeps only Members (with
+    /// its faces and count, not in a 1:1) and Catch up; Find, Files and
+    /// details moved to Search, the tabs and the name.
     #[test]
-    fn details_and_bots_remain_reachable_in_every_conversation_kind() {
+    fn header_keeps_members_and_catch_up_only() {
         for kind in [
             ConversationKind::DirectMessage,
             ConversationKind::GroupDirectMessage,
             ConversationKind::Channel,
         ] {
-            let actions = header_actions(&kind, 2, &RightPaneMode::Hidden, false, false);
-            assert!(
-                actions
-                    .iter()
-                    .any(|action| action.pane == Some(RightPaneMode::Details)),
-                "{kind:?}"
-            );
+            let actions = header_actions(&kind, 7, &RightPaneMode::Hidden, true);
+            let panes: Vec<_> = actions.iter().map(|action| action.pane.clone()).collect();
+            if matches!(kind, ConversationKind::DirectMessage) {
+                assert_eq!(panes, vec![RightPaneMode::CatchUp], "{kind:?}");
+            } else {
+                assert_eq!(
+                    panes,
+                    vec![RightPaneMode::Members, RightPaneMode::CatchUp],
+                    "{kind:?}"
+                );
+                assert_eq!(actions[0].count, Some(7));
+                assert_eq!(actions[0].shortcut, "⇧⌘M");
+            }
         }
+    }
+
+    /// The header's Tab stops run tabs, Members, Catch up: the order the
+    /// window's Tab follows.
+    #[test]
+    fn header_controls_follow_the_layout_order() {
+        use crate::views::layout_controls::LayoutControl;
+        assert_eq!(
+            super::header_controls(&ConversationKind::Channel, true),
+            vec![
+                LayoutControl::MessagesTab,
+                LayoutControl::FilesTab,
+                LayoutControl::Members,
+                LayoutControl::CatchUp,
+            ]
+        );
+        assert_eq!(
+            super::header_controls(&ConversationKind::DirectMessage, false),
+            vec![LayoutControl::MessagesTab, LayoutControl::FilesTab]
+        );
     }
 
     /// The Catch me up control exists only while the feature is on,
@@ -1101,16 +1271,16 @@ mod tests {
             ConversationKind::GroupDirectMessage,
             ConversationKind::Channel,
         ] {
-            let off = header_actions(&kind, 2, &RightPaneMode::Hidden, false, false);
+            let off = header_actions(&kind, 2, &RightPaneMode::Hidden, false);
             assert!(
                 !off.iter()
-                    .any(|action| action.pane == Some(RightPaneMode::CatchUp)),
+                    .any(|action| action.pane == RightPaneMode::CatchUp),
                 "{kind:?}"
             );
-            let on = header_actions(&kind, 2, &RightPaneMode::CatchUp, false, true);
+            let on = header_actions(&kind, 2, &RightPaneMode::CatchUp, true);
             let control = on
                 .iter()
-                .find(|action| action.pane == Some(RightPaneMode::CatchUp))
+                .find(|action| action.pane == RightPaneMode::CatchUp)
                 .expect("the control shows while on");
             assert_eq!(control.label, "Catch me up");
             assert_eq!(control.shortcut, "⇧⌘U");

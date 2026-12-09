@@ -36,6 +36,12 @@ impl MainPanelHost {
         timeline_list_state: &ListState,
         timeline_unseen_count: usize,
         show_timeline_jump_to_bottom: bool,
+        // Slackbase (Slack-style layout): the conversation's tab, its Files
+        // list, and the layout controls the keyboard can be on.
+        conversation_tab: crate::views::conversation::ConversationTab,
+        files_body: Option<AnyElement>,
+        focused: Option<crate::views::layout_controls::LayoutControl>,
+        layout_focus: &crate::views::layout_controls::LayoutFocus,
         cx: &mut Context<AppWindow>,
     ) -> AnyElement {
         let content = match &models.navigation.current {
@@ -61,6 +67,10 @@ impl MainPanelHost {
                     Some(Route::Threads { .. })
                 ),
                 models.star_offer(&models.navigation.current),
+                conversation_tab,
+                files_body,
+                focused,
+                layout_focus,
                 cx,
             ),
             Route::Search { .. } => SearchView.render(
@@ -88,7 +98,8 @@ impl MainPanelHost {
             })
             .min_w(px(MAIN_PANEL_MIN_WIDTH_PX))
             // A floating rounded panel over the list's tint, with a soft shadow.
-            .my(px(crate::views::PANEL_GAP_PX))
+            // Slackbase: it starts right under the window's top bar.
+            .mb(px(crate::views::PANEL_GAP_PX))
             .mr(px(crate::views::SHELL_GAP_PX))
             .rounded(px(crate::views::PANEL_RADIUS_PX))
             .shadow(crate::views::panel_shadow())

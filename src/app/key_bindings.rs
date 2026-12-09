@@ -175,6 +175,50 @@ pub fn install(cx: &mut App) {
             commands::AcceptAutocomplete,
             Some("MultilineTextField"),
         ),
+        // Slackbase: the Slack-style layout's controls (Search, Recent,
+        // compose, the conversation's tabs, member faces, Catch up). Their own
+        // context outranks the window's, so these keys act on the control.
+        KeyBinding::new(
+            "tab",
+            commands::LayoutNext,
+            Some(crate::views::layout_controls::LAYOUT_CONTROL_CONTEXT),
+        ),
+        KeyBinding::new(
+            "shift-tab",
+            commands::LayoutPrevious,
+            Some(crate::views::layout_controls::LAYOUT_CONTROL_CONTEXT),
+        ),
+        // From the messages, Shift-Tab comes in at the last control.
+        KeyBinding::new(
+            "shift-tab",
+            commands::LayoutPrevious,
+            Some(REPLY_IN_THREAD_CONTEXT),
+        ),
+        KeyBinding::new(
+            "enter",
+            commands::LayoutActivate,
+            Some(crate::views::layout_controls::LAYOUT_CONTROL_CONTEXT),
+        ),
+        KeyBinding::new(
+            "space",
+            commands::LayoutActivate,
+            Some(crate::views::layout_controls::LAYOUT_CONTROL_CONTEXT),
+        ),
+        KeyBinding::new(
+            "up",
+            commands::LayoutUp,
+            Some(crate::views::layout_controls::LAYOUT_CONTROL_CONTEXT),
+        ),
+        KeyBinding::new(
+            "down",
+            commands::LayoutDown,
+            Some(crate::views::layout_controls::LAYOUT_CONTROL_CONTEXT),
+        ),
+        KeyBinding::new(
+            "escape",
+            commands::LayoutEscape,
+            Some(crate::views::layout_controls::LAYOUT_CONTROL_CONTEXT),
+        ),
         KeyBinding::new("up", commands::SelectPrevious, Some("Workspace")),
         KeyBinding::new("down", commands::SelectNext, Some("Workspace")),
         KeyBinding::new("tab", commands::SelectNext, Some("QuickSwitcherTextField")),
@@ -708,6 +752,68 @@ mod message_bar_key_tests {
             assert!(is("right", &edge, &NarrowRightPane));
             // Not in the Settings window.
             assert!(resolve("right", &stack(&["SettingsWindow"])).is_none());
+        });
+    }
+
+    /// Slackbase (Slack-style layout): on Search, Recent, compose, the tabs,
+    /// the faces and Catch up, Tab and Shift-Tab move between them, Return
+    /// and Space press, the arrows work the Recent menu and Escape backs out.
+    /// From the messages, Shift-Tab comes in at the last of them; the
+    /// composer's Shift-Tab and every text field keep their keys.
+    #[gpui_kit::test]
+    fn layout_controls_take_tab_return_space_arrows_and_escape(cx: &mut TestAppContext) {
+        use crate::app::commands::{
+            LayoutActivate, LayoutDown, LayoutEscape, LayoutNext, LayoutPrevious, LayoutUp,
+        };
+        use crate::views::layout_controls::LAYOUT_CONTROL_CONTEXT;
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            super::install(cx);
+            let keymap = cx.key_bindings();
+            let keymap = keymap.borrow();
+            let is = |keys: &'static str, names: &[&str], action: &dyn Action| {
+                let contexts: Vec<KeyContext> = names
+                    .iter()
+                    .map(|name| KeyContext::parse(name).unwrap())
+                    .collect();
+                let (bindings, _) =
+                    keymap.bindings_for_input(&[Keystroke::parse(keys).unwrap()], &contexts);
+                bindings
+                    .first()
+                    .is_some_and(|binding| binding.action().partial_eq(action))
+            };
+            let control = ["Workspace", LAYOUT_CONTROL_CONTEXT];
+            for (keys, action) in [
+                ("tab", &LayoutNext as &dyn Action),
+                ("shift-tab", &LayoutPrevious),
+                ("enter", &LayoutActivate),
+                ("space", &LayoutActivate),
+                ("up", &LayoutUp),
+                ("down", &LayoutDown),
+                ("escape", &LayoutEscape),
+            ] {
+                assert!(is(keys, &control, action), "{keys}");
+            }
+            assert!(is("shift-tab", &["Workspace"], &LayoutPrevious));
+            assert!(is(
+                "shift-tab",
+                &["Workspace", "MultilineTextField"],
+                &FocusMessages
+            ));
+            for field in [
+                "TextField",
+                "MultilineTextField",
+                "QuickSwitcherTextField",
+                "FindInChatTextField",
+            ] {
+                for keys in ["tab", "shift-tab"] {
+                    assert!(
+                        !is(keys, &["Workspace", field], &LayoutPrevious)
+                            && !is(keys, &["Workspace", field], &LayoutNext),
+                        "{field}: {keys}"
+                    );
+                }
+            }
         });
     }
 }

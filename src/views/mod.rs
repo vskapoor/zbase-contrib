@@ -13,6 +13,7 @@ pub mod inline_markdown;
 pub mod input;
 #[cfg(test)]
 mod kit_tests;
+pub mod layout_controls;
 pub mod main_panel;
 pub mod menubar_panel;
 pub mod overlays;

@@ -156,23 +156,31 @@ impl TimelineModel {
 }
 
 /// Slackbase: the buttons of the floating bar a hovered or keyboard-focused
-/// message shows, in order. "Save" waits for a saved-messages feature.
+/// message shows, in order: React, Reply in thread, More actions, as in the
+/// approved layout. Copy link lives in More actions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MessageBarButton {
     React,
     Reply,
-    Share,
+    // SAVE-FOR-LATER HOOK: add `Save` here, between Reply and More.
     More,
 }
 
 impl MessageBarButton {
-    pub const ALL: [MessageBarButton; 4] = [Self::React, Self::Reply, Self::Share, Self::More];
+    /// The bar, left to right; the keyboard steps through it in this order.
+    ///
+    /// SAVE-FOR-LATER HOOK: the bookmark goes between `Reply` and `More`
+    /// (`[React, Reply, Save, More]`). The bar's width, its keyboard order
+    /// and its tooltips all follow this list; the compiler then points at
+    /// the two other places a button needs: its icon and id in the
+    /// timeline's bar (`views::timeline`, `bar_button`) and what it does in
+    /// `AppWindow::activate_message_bar_button`.
+    pub const ALL: [MessageBarButton; 3] = [Self::React, Self::Reply, Self::More];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::React => "Add reaction",
             Self::Reply => "Reply in thread",
-            Self::Share => "Copy link to message",
             Self::More => "More actions",
         }
     }
@@ -181,6 +189,8 @@ impl MessageBarButton {
 /// Slackbase: what the "More actions" menu offers on a message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MessageMenuItem {
+    /// Moved here from the bar in the Slack-style layout.
+    CopyLink,
     CopyText,
     /// KB-S4: pin this message to the conversation's banner.
     Pin,
@@ -216,10 +226,10 @@ pub struct MessageMenuFacts {
 }
 
 impl MessageMenuItem {
-    /// Copy text always; Pin or Unpin only where Keybase allows the person to
-    /// pin; Edit and Delete on your own message.
+    /// Copy link and Copy text always; Pin or Unpin only where Keybase allows
+    /// the person to pin; Edit and Delete on your own message.
     pub fn for_message(facts: MessageMenuFacts) -> Vec<MessageMenuItem> {
-        let mut items = vec![Self::CopyText];
+        let mut items = vec![Self::CopyLink, Self::CopyText];
         if facts.can_pin {
             items.push(if facts.is_pinned {
                 Self::Unpin
@@ -238,6 +248,7 @@ impl MessageMenuItem {
 
     pub fn label(self) -> &'static str {
         match self {
+            Self::CopyLink => "Copy link to message",
             Self::CopyText => "Copy text",
             Self::Pin => "Pin to conversation",
             Self::Unpin => "Unpin",
@@ -490,13 +501,12 @@ mod message_bar_tests {
     use super::{MessageBarButton, MessageMenuFacts, MessageMenuItem, step_choice};
 
     #[test]
-    fn bar_is_react_reply_share_more_in_that_order() {
+    fn bar_is_react_reply_more_in_that_order() {
         assert_eq!(
             MessageBarButton::ALL,
             [
                 MessageBarButton::React,
                 MessageBarButton::Reply,
-                MessageBarButton::Share,
                 MessageBarButton::More,
             ]
         );
@@ -514,18 +524,20 @@ mod message_bar_tests {
             can_edit,
             ..MessageMenuFacts::default()
         };
+        // Copy link moved from the bar: always first.
         assert_eq!(
             MessageMenuItem::for_message(facts(false, false)),
-            vec![CopyText]
+            vec![CopyLink, CopyText]
         );
+        assert_eq!(CopyLink.label(), "Copy link to message");
         assert_eq!(
             MessageMenuItem::for_message(facts(true, true)),
-            vec![CopyText, Edit, Delete]
+            vec![CopyLink, CopyText, Edit, Delete]
         );
         // Your own message in the thread pane: edits happen in the main composer.
         assert_eq!(
             MessageMenuItem::for_message(facts(true, false)),
-            vec![CopyText, Delete]
+            vec![CopyLink, CopyText, Delete]
         );
     }
 
@@ -539,20 +551,20 @@ mod message_bar_tests {
         };
         assert_eq!(
             MessageMenuItem::for_message(facts(true, false)),
-            vec![CopyText, Pin]
+            vec![CopyLink, CopyText, Pin]
         );
         assert_eq!(
             MessageMenuItem::for_message(facts(true, true)),
-            vec![CopyText, Unpin]
+            vec![CopyLink, CopyText, Unpin]
         );
         // Refused by Keybase: neither choice is offered, pinned or not.
         assert_eq!(
             MessageMenuItem::for_message(facts(false, false)),
-            vec![CopyText]
+            vec![CopyLink, CopyText]
         );
         assert_eq!(
             MessageMenuItem::for_message(facts(false, true)),
-            vec![CopyText]
+            vec![CopyLink, CopyText]
         );
         assert_eq!(Pin.label(), "Pin to conversation");
         assert_eq!(Unpin.label(), "Unpin");
@@ -597,6 +609,7 @@ mod message_bar_tests {
             Some(MenuConfirmation::Delete)
         );
         for item in [
+            CopyLink,
             CopyText,
             Unpin,
             Edit,

@@ -1581,7 +1581,7 @@ impl TimelineList {
             })
             .when_some(hover_geometry, |container, geometry| container.child({
                 // Slackbase: Slack's floating bar: react, reply in thread,
-                // share (copy a link), and More for the rest.
+                // and More for the rest (copy link included).
                 let message_id = message.id.clone();
                 let menu_items = MessageMenuItem::for_message(bar.facts);
                 let toolbar_size = toolbar_size(MessageBarButton::ALL.len());
@@ -1597,7 +1597,6 @@ impl TimelineList {
                         let icon = match button {
                             MessageBarButton::React => "assets/icons/emoji.svg",
                             MessageBarButton::Reply => crate::views::threads::THREAD_ICON,
-                            MessageBarButton::Share => "assets/icons/link.svg",
                             MessageBarButton::More => "assets/icons/more-horizontal.svg",
                         };
                         Self::bar_button(
@@ -1643,7 +1642,7 @@ impl TimelineList {
                             )
                         }))
                         .collect();
-                    let menu_width = if menu.confirmation.is_some() { 260. } else { 170. };
+                    let menu_width = if menu.confirmation.is_some() { 260. } else { 200. };
                     gpui_kit::anchored()
                         .anchor(gpui_kit::Anchor::TopRight)
                         .offset(gpui_kit::point(px(0.), px(4.)))
@@ -2304,7 +2303,6 @@ impl TimelineList {
         let prefix = match button {
             MessageBarButton::React => "message-bar-react",
             MessageBarButton::Reply => "message-thread",
-            MessageBarButton::Share => "message-bar-share",
             MessageBarButton::More => "message-bar-more",
         };
         // G3 (E6): "Reply in thread" names its key, T, as Slack's does.
