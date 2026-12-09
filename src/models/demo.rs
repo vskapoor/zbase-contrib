@@ -1435,6 +1435,7 @@ impl AppModels {
                 highlighted_route: Some(route.clone()),
                 width_px: crate::views::sidebar_width_for_style(sidebar_style),
                 live_previews: Default::default(),
+                starred: Default::default(),
             },
             conversation: ConversationModel {
                 participant_avatars: Vec::new(),
@@ -1477,6 +1478,7 @@ impl AppModels {
                 quick_switcher_open: false,
                 command_palette_open: false,
                 command_palette_catch_up: false,
+                command_palette_starred: None,
                 emoji_picker_open: false,
                 reaction_target_message_id: None,
                 fullscreen_image: None,

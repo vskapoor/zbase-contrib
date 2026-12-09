@@ -49,6 +49,10 @@ pub struct OverlayModel {
     pub command_palette_open: bool,
     /// The palette lists "Catch me up" (set when it opens, from the setting).
     pub command_palette_catch_up: bool,
+    /// KB-S2: the palette offers "Star conversation" (`Some(false)`) or
+    /// "Unstar conversation" (`Some(true)`) for the open conversation; `None`
+    /// on a page that is not a conversation. Set when it opens.
+    pub command_palette_starred: Option<bool>,
     pub emoji_picker_open: bool,
     pub reaction_target_message_id: Option<MessageId>,
     pub fullscreen_image: Option<FullscreenImageOverlay>,
