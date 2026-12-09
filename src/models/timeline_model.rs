@@ -129,6 +129,9 @@ pub struct TimelineModel {
     /// KB-S4: Keybase's pin state for this conversation has been read, so
     /// `pinned_message_id` being empty really means nothing is pinned.
     pub pin_state_known: bool,
+    /// Slackbase: the open conversation's messages the signed-in person
+    /// saved for later; kept in step with the saved list by the window.
+    pub saved_here: HashSet<MessageId>,
 }
 
 impl TimelineModel {
@@ -151,6 +154,13 @@ impl TimelineModel {
                 .as_ref()
                 .is_some_and(|pinned| pinned != &message.id),
             pin_state_known: self.pin_state_known,
+            // Saving is offered on sent messages in the conversation itself,
+            // once the account is known, so a save lands under the right one.
+            can_save: !is_thread
+                && is_message
+                && self.current_user_id.is_some()
+                && message.send_state == crate::domain::message::MessageSendState::Sent,
+            is_saved: self.saved_here.contains(&message.id),
         }
     }
 }
@@ -182,6 +192,10 @@ impl MessageBarButton {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MessageMenuItem {
     CopyText,
+    /// Slackbase: keep a reference to this message on this Mac, under Saved.
+    Save,
+    /// Slackbase: take this message out of Saved.
+    Unsave,
     /// KB-S4: pin this message to the conversation's banner.
     Pin,
     /// KB-S4: this message is the pinned one; take it off the banner.
@@ -213,13 +227,23 @@ pub struct MessageMenuFacts {
     /// What is pinned now has been read from Keybase. `false` (also when
     /// the message itself can't be found) makes Pin ask first.
     pub pin_state_known: bool,
+    /// Slackbase: the message can be saved for later here.
+    pub can_save: bool,
+    /// Slackbase: the person saved this message for later.
+    pub is_saved: bool,
 }
 
 impl MessageMenuItem {
-    /// Copy text always; Pin or Unpin only where Keybase allows the person to
-    /// pin; Edit and Delete on your own message.
+    /// Copy text always; "Remove from saved" on a saved message, "Save for
+    /// later" where saving is offered; Pin or Unpin only where Keybase allows
+    /// the person to pin; Edit and Delete on your own message.
     pub fn for_message(facts: MessageMenuFacts) -> Vec<MessageMenuItem> {
         let mut items = vec![Self::CopyText];
+        if facts.is_saved {
+            items.push(Self::Unsave);
+        } else if facts.can_save {
+            items.push(Self::Save);
+        }
         if facts.can_pin {
             items.push(if facts.is_pinned {
                 Self::Unpin
@@ -239,6 +263,8 @@ impl MessageMenuItem {
     pub fn label(self) -> &'static str {
         match self {
             Self::CopyText => "Copy text",
+            Self::Save => "Save for later",
+            Self::Unsave => "Remove from saved",
             Self::Pin => "Pin to conversation",
             Self::Unpin => "Unpin",
             Self::Edit => "Edit message",
@@ -556,6 +582,40 @@ mod message_bar_tests {
         );
         assert_eq!(Pin.label(), "Pin to conversation");
         assert_eq!(Unpin.label(), "Unpin");
+    }
+
+    #[test]
+    fn more_menu_offers_save_for_later_or_remove_from_saved() {
+        use MessageMenuItem::*;
+        let facts = |can_save, is_saved| MessageMenuFacts {
+            can_save,
+            is_saved,
+            is_own: true,
+            ..MessageMenuFacts::default()
+        };
+        assert_eq!(
+            MessageMenuItem::for_message(facts(true, false)),
+            vec![CopyText, Save, Delete]
+        );
+        assert_eq!(
+            MessageMenuItem::for_message(facts(true, true)),
+            vec![CopyText, Unsave, Delete]
+        );
+        // Not offered (a thread pane, an unsent message, no account yet), yet
+        // a message saved already can still be removed.
+        assert_eq!(
+            MessageMenuItem::for_message(facts(false, false)),
+            vec![CopyText, Delete]
+        );
+        assert_eq!(
+            MessageMenuItem::for_message(facts(false, true)),
+            vec![CopyText, Unsave, Delete]
+        );
+        assert_eq!(Save.label(), "Save for later");
+        assert_eq!(Unsave.label(), "Remove from saved");
+        // Saving and unsaving touch only this Mac: no question first.
+        assert_eq!(Save.confirmation(facts(true, false)), None);
+        assert_eq!(Unsave.confirmation(facts(true, true)), None);
     }
 
     #[test]

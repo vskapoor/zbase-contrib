@@ -415,6 +415,9 @@ enum ToolbarAction {
 /// Element and hover id of the Threads row.
 pub const THREADS_ROW_ID: &str = "sidebar-threads";
 
+/// Element and hover id of the Saved row.
+pub const SAVED_ROW_ID: &str = "sidebar-saved";
+
 /// G3: what the Threads row at the top of the list shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ThreadsRowState {
@@ -575,6 +578,8 @@ pub trait SidebarHost: SidebarRowHost {
     fn sidebar_open_preferences(&mut self, window: &mut Window, cx: &mut Context<Self>);
     /// G3: opens the Threads view.
     fn sidebar_open_threads(&mut self, window: &mut Window, cx: &mut Context<Self>);
+    /// Slackbase: opens the Saved view.
+    fn sidebar_open_saved(&mut self, window: &mut Window, cx: &mut Context<Self>);
     /// Opens the signed-in user's own profile.
     fn sidebar_open_own_profile(&mut self, window: &mut Window, cx: &mut Context<Self>);
     /// Opens `menu`, or closes it when it is already open.
@@ -761,6 +766,12 @@ impl Sidebar {
                 look,
                 cx,
             ))
+            // Slackbase: Saved sits beside Threads, as "Later" does in Slack.
+            .child(Self::render_saved_row(
+                matches!(current_route, Route::Saved { .. }),
+                hovered_row == Some(SAVED_ROW_ID),
+                cx,
+            ))
             // KB-S2: Starred sits at the top of the list, under Threads, in
             // both layouts, as in Slack; it is not drawn while nothing
             // starred is listed.
@@ -896,6 +907,77 @@ impl Sidebar {
                     row.child(indicator)
                 })
             })
+            .into_any_element()
+    }
+
+    /// Slackbase: the Saved row, under Threads. No count: saved messages are
+    /// a list to come back to, not something new.
+    fn render_saved_row<H: SidebarHost>(
+        selected: bool,
+        hovered: bool,
+        cx: &mut Context<H>,
+    ) -> AnyElement {
+        let activity = RowActivity {
+            badge: 0,
+            mention: false,
+            muted: false,
+            is_unread: false,
+            attention: false,
+        };
+        let colors = RowColors::new(selected, hovered, &activity);
+        let icon = crate::views::saved::SAVED_ICON;
+        div()
+            .id(SAVED_ROW_ID)
+            .relative()
+            .h(px(RowLook::Compact.row_px()))
+            .w_full()
+            .flex_shrink_0()
+            .px(px(ROW_INSET_PX))
+            .flex()
+            .items_center()
+            .gap(px(LEAD_GAP_PX))
+            .rounded(px(6.))
+            .cursor_pointer()
+            .when_some(colors.background, |row, background| row.bg(background))
+            .when(colors.raised, |row| row.shadow(sidebar_card_shadow()))
+            .tooltip(crate::views::tooltip::TextTooltip::single_line(
+                "Saved messages".to_string(),
+            ))
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                this.sidebar_set_row_hovered(SAVED_ROW_ID.to_string(), *hovered, cx);
+            }))
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.sidebar_hide_hover_tooltip(cx);
+                this.sidebar_open_saved(window, cx);
+            }))
+            .child(
+                div()
+                    .w(px(ROW_AVATAR_SIZE_PX))
+                    .flex_shrink_0()
+                    .flex()
+                    .justify_center()
+                    .child(icon_asset(
+                        if selected {
+                            crate::views::selected_icon(icon)
+                        } else {
+                            icon
+                        },
+                        16.,
+                        hsla_to_rgb(colors.surface.blend(colors.secondary)),
+                    )),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .text_size(typography::font_px(ROW_TEXT_SIZE_PX))
+                    .child(TruncatedLine::new(title_segments(
+                        crate::views::saved::SAVED_TITLE.to_string(),
+                        None,
+                        &colors,
+                        false,
+                    ))),
+            )
             .into_any_element()
     }
 

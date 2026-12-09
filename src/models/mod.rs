@@ -18,6 +18,9 @@ pub mod quick_switcher_model;
 #[cfg(test)]
 mod quick_switcher_tests;
 pub mod recent_sidebar;
+pub mod saved_messages;
+#[cfg(test)]
+mod saved_tests;
 pub mod search_model;
 pub mod settings_model;
 pub mod sidebar_model;
@@ -166,6 +169,8 @@ pub struct AppModels {
     pub thread_pane: ThreadPaneModel,
     /// G3: every thread the person is in, for the Threads view and its row.
     pub threads_inbox: threads_inbox::ThreadsInboxState,
+    /// Slackbase: what the Saved view shows, rebuilt while it is open.
+    pub saved_rows: Vec<saved_messages::SavedRow>,
     pub profile_panel: ProfilePanelModel,
     pub overlay: OverlayModel,
     pub call: CallModel,
@@ -273,6 +278,7 @@ impl AppModels {
                 ..ThreadPaneModel::default()
             },
             threads_inbox: threads_inbox::ThreadsInboxState::default(),
+            saved_rows: Vec::new(),
             profile_panel: ProfilePanelModel::default(),
             overlay: OverlayModel::default(),
             call: CallModel::default(),
@@ -559,6 +565,65 @@ impl AppModels {
             .cloned()
             .unwrap_or_default();
         true
+    }
+
+    /// Slackbase: the signed-in account's saved messages, newest saved first.
+    /// Empty while no account is known.
+    pub fn saved_messages(&self) -> &[saved_messages::SavedMessage] {
+        if self.app.current_user_id.is_none() {
+            return &[];
+        }
+        self.settings
+            .saved_messages
+            .get(&self.sidebar_mode_key())
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    }
+
+    pub fn is_saved(&self, conversation_id: &ConversationId, message_id: &MessageId) -> bool {
+        self.saved_messages()
+            .iter()
+            .any(|saved| saved.is(conversation_id, message_id))
+    }
+
+    /// Slackbase: saves (`true`) or unsaves a message for the signed-in
+    /// account. Returns whether anything changed; saving needs a known account,
+    /// so a save never lands under another account's key. Changes only this
+    /// Mac's settings; the caller saves them.
+    pub fn set_saved(
+        &mut self,
+        conversation_id: &ConversationId,
+        message_id: &MessageId,
+        saved: bool,
+        now_ms: i64,
+    ) -> bool {
+        if self.app.current_user_id.is_none() {
+            return false;
+        }
+        let key = self.sidebar_mode_key();
+        let list = self.settings.saved_messages.entry(key.clone()).or_default();
+        let changed = saved_messages::set_saved(list, conversation_id, message_id, saved, now_ms);
+        if list.is_empty() {
+            self.settings.saved_messages.remove(&key);
+        }
+        changed
+    }
+
+    /// Slackbase: drops a message Keybase says was deleted from every
+    /// account's saved list on this Mac. Returns whether any list changed.
+    pub fn forget_saved(
+        &mut self,
+        conversation_id: &ConversationId,
+        message_id: &MessageId,
+    ) -> bool {
+        let mut changed = false;
+        self.settings.saved_messages.retain(|_, list| {
+            let before = list.len();
+            list.retain(|saved| !saved.is(conversation_id, message_id));
+            changed |= list.len() != before;
+            !list.is_empty()
+        });
+        changed
     }
 
     /// Turns "Show unread only" on or off; `false` when it already was.

@@ -53,6 +53,11 @@ pub enum DemoScene {
     ChatStarred,
     /// KB-S2: the same stars in Grouped mode.
     ChatGroupedStarred,
+    /// Slackbase: the Saved view with three saved messages and one that
+    /// can't be read now.
+    Saved,
+    /// Slackbase: the Saved view with nothing saved.
+    SavedEmpty,
     /// The menu under your name in the sidebar footer.
     IdentityMenu,
     /// The sidebar order pop-up on the list's label.
@@ -180,11 +185,13 @@ pub enum DemoScene {
 }
 
 impl DemoScene {
-    pub const ALL: [Self; 90] = [
+    pub const ALL: [Self; 92] = [
         Self::Chat,
         Self::ChatGrouped,
         Self::ChatStarred,
         Self::ChatGroupedStarred,
+        Self::Saved,
+        Self::SavedEmpty,
         Self::TeamDetails,
         Self::ChatPreviews,
         Self::ChatPreviewsGrouped,
@@ -289,6 +296,8 @@ impl DemoScene {
             Self::ChatPreviewsLive => "chat-previews-live",
             Self::ChatStarred => "chat-starred",
             Self::ChatGroupedStarred => "chat-grouped-starred",
+            Self::Saved => "saved",
+            Self::SavedEmpty => "saved-empty",
             Self::IdentityMenu => "identity-menu",
             Self::OrderMenu => "order-menu",
             Self::ChatStates => "chat-states",

@@ -11,6 +11,7 @@ use super::pane_width::{PaneStep, PaneWidthChoice};
 use super::pane_window::{PaneWindowSizing, left_shift_for_width};
 use crate::domain::desktop_notification::{Attention, DesktopNotification};
 use crate::models::conversation_model::AvatarParticipant;
+use crate::models::saved_messages::{SavedLookup, build_rows};
 use crate::models::threads_inbox::ThreadsInboxState;
 use crate::services::giphy_service::GiphyService;
 use crate::services::github_pr_service::{GithubPrFetchResult, GithubPrService};
@@ -812,6 +813,15 @@ impl SidebarHost for CachedSidebarView {
         });
     }
 
+    fn sidebar_open_saved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let owner = self.owner.clone();
+        window.defer(cx, move |window, cx| {
+            let _ = owner.update(cx, |app_window, cx| {
+                app_window.open_saved_view(window, cx);
+            });
+        });
+    }
+
     fn sidebar_open_own_profile(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let owner = self.owner.clone();
         window.defer(cx, move |window, cx| {
@@ -963,6 +973,10 @@ impl SidebarHost for AppWindow {
 
     fn sidebar_open_threads(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_threads_view(window, cx);
+    }
+
+    fn sidebar_open_saved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_saved_view(window, cx);
     }
 
     fn sidebar_open_own_profile(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1750,7 +1764,19 @@ impl AppWindow {
             if matches!(event, BackendEvent::LinkedMessageLoaded { .. }) {
                 self.store_linked_message(event);
                 needs_refresh |= self.refresh_linked_message_rows();
+                needs_refresh |= matches!(self.models.navigation.current, Route::Saved { .. });
                 continue;
+            }
+            // Slackbase: a message deleted in Keybase drops out of Saved.
+            if let BackendEvent::MessageDeleted {
+                conversation_id,
+                message_id,
+            } = &event
+            {
+                if self.models.forget_saved(conversation_id, message_id) {
+                    self.persist_settings();
+                    needs_refresh = true;
+                }
             }
             if Self::is_threads_inbox_answer(&event) {
                 self.record_threads_inbox_answer(event);
@@ -2387,7 +2413,8 @@ impl AppWindow {
         changed
     }
 
-    fn request_linked_message(&mut self, key: (ConversationId, MessageId)) {
+    /// Returns whether the request could be routed.
+    fn request_linked_message(&mut self, key: (ConversationId, MessageId)) -> bool {
         self.linked_messages
             .insert(key.clone(), LinkedMessage::Loading);
         let (conversation_id, message_id) = key.clone();
@@ -2401,10 +2428,12 @@ impl AppWindow {
                 for event in events {
                     self.store_linked_message(event);
                 }
+                true
             }
             // Bindings arrive with the inbox; try again on a later pass.
             Err(_) => {
                 self.linked_messages.remove(&key);
+                false
             }
         }
     }
@@ -2469,18 +2498,130 @@ impl AppWindow {
             conversation_id,
             message_id,
             message,
+            gone,
         } = event
         else {
             return false;
         };
+        // Slackbase: a saved message Keybase says is gone drops out of Saved.
+        if message.is_none() && gone && self.models.forget_saved(&conversation_id, &message_id) {
+            self.persist_settings();
+        }
         self.linked_messages.insert(
             (conversation_id, message_id),
             match message {
                 Some(message) => LinkedMessage::Loaded(Box::new(message)),
+                None if gone => LinkedMessage::Gone,
                 None => LinkedMessage::Missing,
             },
         );
         true
+    }
+
+    /// Slackbase: rebuilds the Saved view's rows while it is open, asking for
+    /// any saved message not read yet. Reads only; never logs message content.
+    fn sync_saved_rows(&mut self) {
+        // The More menu's "Save for later" / "Remove from saved".
+        let open = self.models.timeline.conversation_id.clone();
+        self.models.timeline.saved_here = self
+            .models
+            .saved_messages()
+            .iter()
+            .filter(|saved| saved.conversation_id == open)
+            .map(|saved| saved.message_id.clone())
+            .collect();
+        if !matches!(self.models.navigation.current, Route::Saved { .. }) {
+            self.models.saved_rows.clear();
+            return;
+        }
+        let saved = self.models.saved_messages().to_vec();
+        // Asked for but not routable now (a conversation not in this
+        // account's list, or bindings not loaded yet): unavailable until a
+        // later pass routes it.
+        let mut unroutable = HashSet::new();
+        for entry in &saved {
+            let key = (entry.conversation_id.clone(), entry.message_id.clone());
+            if !self.linked_messages.contains_key(&key) && !self.request_linked_message(key.clone())
+            {
+                unroutable.insert(key);
+            }
+        }
+        let (rows, gone) = build_rows(&saved, |entry| {
+            let key = (entry.conversation_id.clone(), entry.message_id.clone());
+            match self.linked_messages.get(&key) {
+                Some(LinkedMessage::Loaded(message)) => {
+                    SavedLookup::Loaded(self.chat_message_preview(message))
+                }
+                Some(LinkedMessage::Gone) => SavedLookup::Gone,
+                Some(LinkedMessage::Missing) => SavedLookup::Unreadable,
+                None if unroutable.contains(&key) => SavedLookup::Unreadable,
+                Some(LinkedMessage::Loading) | None => SavedLookup::Loading,
+            }
+        });
+        let mut forgotten = false;
+        for entry in gone {
+            forgotten |= self
+                .models
+                .forget_saved(&entry.conversation_id, &entry.message_id);
+        }
+        if forgotten {
+            self.persist_settings();
+        }
+        self.models.saved_rows = rows;
+    }
+
+    /// Slackbase: "Try again" on the Saved view reads unavailable messages again.
+    pub(crate) fn retry_saved_messages(&mut self, cx: &mut Context<Self>) {
+        let saved = self.models.saved_messages().to_vec();
+        for entry in saved {
+            let key = (entry.conversation_id, entry.message_id);
+            if matches!(self.linked_messages.get(&key), Some(LinkedMessage::Missing)) {
+                self.linked_messages.remove(&key);
+            }
+        }
+        self.refresh(cx);
+    }
+
+    /// Slackbase: the Saved view, from its row in the list.
+    pub(crate) fn open_saved_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let route = Route::Saved {
+            workspace_id: self.models.app.active_workspace_id.clone(),
+        };
+        self.navigate_to(route, window, cx);
+    }
+
+    /// Slackbase: a saved message's row opens it in its conversation.
+    pub(crate) fn open_saved_message(
+        &mut self,
+        conversation_id: ConversationId,
+        message_id: MessageId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_message(&conversation_id, message_id, window, cx);
+    }
+
+    /// Slackbase: saves or unsaves a message on this Mac for the signed-in
+    /// account, from the More menu, the Saved view or the hover bar.
+    pub(crate) fn set_message_saved(
+        &mut self,
+        conversation_id: &ConversationId,
+        message_id: &MessageId,
+        saved: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| {
+                i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX)
+            });
+        if self
+            .models
+            .set_saved(conversation_id, message_id, saved, now_ms)
+        {
+            self.persist_settings();
+        }
+        self.refresh(cx);
     }
 
     fn chat_message_preview(&self, message: &MessageRecord) -> ChatMessagePreview {
@@ -3746,6 +3887,40 @@ impl AppWindow {
                 }
                 self.refresh(cx);
             }
+            DemoScene::Saved | DemoScene::SavedEmpty => {
+                if scene == DemoScene::Saved {
+                    let picks = [
+                        (demo::DEMO_GENERAL_ID, 0),
+                        (demo::DEMO_DM_ID, 0),
+                        (demo::DEMO_GENERAL_ID, 2),
+                    ];
+                    for (offset, (conversation, nth)) in picks.into_iter().enumerate() {
+                        let conversation_id = ConversationId::new(conversation);
+                        let message = demo::demo_conversation_messages(&conversation_id)
+                            .into_iter()
+                            .filter(|message| message.event.is_none())
+                            .nth(nth);
+                        if let Some(message) = message {
+                            self.models.set_saved(
+                                &conversation_id,
+                                &message.id,
+                                true,
+                                1_765_000_000_000 + offset as i64,
+                            );
+                        }
+                    }
+                    // One that can't be read now: shown as unavailable.
+                    let unreadable = (
+                        ConversationId::new(demo::DEMO_DESIGN_ID),
+                        MessageId::new("424242"),
+                    );
+                    self.models
+                        .set_saved(&unreadable.0, &unreadable.1, true, 1_764_000_000_000);
+                    self.linked_messages
+                        .insert(unreadable, LinkedMessage::Missing);
+                }
+                self.open_saved_view(window, cx);
+            }
             DemoScene::ChatGroupedCollapsed => {
                 self.set_sidebar_mode(crate::models::settings_model::SidebarMode::Grouped, cx);
                 self.toggle_sidebar_section_click(
@@ -4199,6 +4374,7 @@ impl AppWindow {
         self.sync_view_menu();
         self.sync_dock_badge();
         self.sync_sidebar_view_state(cx);
+        self.sync_saved_rows();
         self.sync_composer_placeholder(cx);
         self.sync_timeline_list_state_len(self.models.timeline.rows.len());
         self.sync_timeline_scroll_chrome();
@@ -11836,6 +12012,13 @@ impl AppWindow {
         self.clear_hovered_message_immediate(cx);
         match item {
             MessageMenuItem::CopyText => self.copy_message_text(message_id, cx),
+            MessageMenuItem::Save if facts.can_save => {
+                self.set_message_saved(&conversation_id, &message_id, true, cx)
+            }
+            MessageMenuItem::Unsave => {
+                self.set_message_saved(&conversation_id, &message_id, false, cx)
+            }
+            MessageMenuItem::Save => self.refresh(cx),
             MessageMenuItem::Pin | MessageMenuItem::ReplacePin | MessageMenuItem::ConfirmPin => {
                 self.pin_message(conversation_id, message_id, cx)
             }
@@ -13032,6 +13215,10 @@ fn mix_sig_route(sig: &mut u64, route: &Route) {
             mix_sig(sig, 8);
             mix_sig_str(sig, &workspace_id.0);
         }
+        Route::Saved { workspace_id } => {
+            mix_sig(sig, 9);
+            mix_sig_str(sig, &workspace_id.0);
+        }
         Route::Preferences => {
             mix_sig(sig, 6);
         }
@@ -14222,7 +14409,10 @@ fn keybase_chat_links(fragments: &[MessageFragment]) -> Vec<String> {
 enum LinkedMessage {
     Loading,
     Loaded(Box<MessageRecord>),
+    /// Could not be read now.
     Missing,
+    /// Keybase answered: deleted, or no longer there.
+    Gone,
 }
 
 /// Puts `preview` on the link preview for `url`; returns whether it changed.

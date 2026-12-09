@@ -1472,6 +1472,7 @@ impl AppModels {
             new_chat: NewChatModel::default(),
             thread_pane,
             threads_inbox: super::threads_inbox::ThreadsInboxState::from_read(demo_threads_answer()),
+            saved_rows: Vec::new(),
             profile_panel: ProfilePanelModel::default(),
             overlay: OverlayModel {
                 new_chat_open: false,
@@ -1585,6 +1586,7 @@ impl AppModels {
             }
             Route::Activity { .. }
             | Route::Threads { .. }
+            | Route::Saved { .. }
             | Route::Preferences
             | Route::WorkspaceHome { .. } => {
                 self.set_right_pane(RightPaneMode::Hidden);

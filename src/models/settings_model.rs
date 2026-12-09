@@ -61,6 +61,10 @@ pub struct SettingsModel {
     /// sidebar route keys ("channel:<id>", "dm:<id>"). Kept only in this
     /// Mac's settings file; never sent to Keybase or anywhere else.
     pub starred_conversations: HashMap<String, BTreeSet<String>>,
+    /// Slackbase "Save for later": saved messages, by account (the sidebar
+    /// mode's key), newest saved first. References only, kept only in this
+    /// Mac's settings file; never sent to Keybase or anywhere else.
+    pub saved_messages: HashMap<String, Vec<crate::models::saved_messages::SavedMessage>>,
     /// The share of Grouped mode's list the conversations take, once dragged;
     /// `None` sizes them automatically.
     pub sidebar_conversations_share: Option<f32>,
@@ -91,6 +95,7 @@ impl Default for SettingsModel {
             sidebar_section_order: HashMap::new(),
             sidebar_collapsed_sections: HashMap::new(),
             starred_conversations: HashMap::new(),
+            saved_messages: HashMap::new(),
             sidebar_conversations_share: None,
             dismissed_pinned_items: HashMap::new(),
             quick_switcher_affinity: HashMap::new(),

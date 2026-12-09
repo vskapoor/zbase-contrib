@@ -209,6 +209,9 @@ pub enum BackendEvent {
         conversation_id: ConversationId,
         message_id: MessageId,
         message: Option<MessageRecord>,
+        /// With `None`: Keybase answered and the message is deleted or no
+        /// longer there (`true`), or it could not be read now (`false`).
+        gone: bool,
     },
     /// G3: answer to `BackendCommand::LoadThreadsInbox`. `Err` means the read
     /// failed, which the Threads view never shows as "no threads".

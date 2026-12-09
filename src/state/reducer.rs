@@ -167,6 +167,10 @@ fn reduce_ui_action(state: &mut UiState, action: UiAction) -> ReducerOutput {
                     effects: vec![Effect::Backend(BackendCommand::LoadThreadsInbox)],
                 };
             }
+            // Slackbase: the Saved view closes the thread panel as Threads does.
+            if matches!(route, Route::Saved { .. }) {
+                close_thread_panel(state);
+            }
 
             let Some(conversation_id) = conversation_id_from_route(&route) else {
                 // Leaving for Activity, Search or a home page leaves the
@@ -331,6 +335,7 @@ fn reduce_ui_action(state: &mut UiState, action: UiAction) -> ReducerOutput {
                         | Some(Route::DirectMessage { workspace_id, .. })
                         | Some(Route::Activity { workspace_id })
                         | Some(Route::Threads { workspace_id })
+                        | Some(Route::Saved { workspace_id })
                         | Some(Route::Search { workspace_id, .. })
                         | Some(Route::WorkspaceHome { workspace_id })
                         | Some(Route::ActiveCall { workspace_id, .. }) => {
@@ -434,6 +439,7 @@ fn reduce_ui_action(state: &mut UiState, action: UiAction) -> ReducerOutput {
                     | Some(Route::DirectMessage { workspace_id, .. })
                     | Some(Route::Activity { workspace_id })
                     | Some(Route::Threads { workspace_id })
+                    | Some(Route::Saved { workspace_id })
                     | Some(Route::Search { workspace_id, .. })
                     | Some(Route::WorkspaceHome { workspace_id })
                     | Some(Route::ActiveCall { workspace_id, .. }) => {

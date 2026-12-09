@@ -283,10 +283,12 @@ impl ChatBackend for DemoBackend {
                 let message = demo::demo_conversation_messages(&conversation_id)
                     .into_iter()
                     .find(|message| message.id == message_id);
+                let gone = message.is_none();
                 vec![BackendEvent::LinkedMessageLoaded {
                     conversation_id,
                     message_id,
                     message,
+                    gone,
                 }]
             }
             RoutedBackendCommand::LoadConversationMembers { conversation, .. } => {

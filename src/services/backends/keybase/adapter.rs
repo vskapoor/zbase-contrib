@@ -922,10 +922,13 @@ impl ChatBackend for KeybaseBackend {
                     .get_message_with_reactions(&conversation_id, &message_id)
                     && !is_placeholder_message(&message)
                 {
+                    let message = linked_message_unless_deleted(message);
+                    let gone = message.is_none();
                     return Ok(vec![BackendEvent::LinkedMessageLoaded {
                         conversation_id,
                         message_id,
-                        message: linked_message_unless_deleted(message),
+                        message,
+                        gone,
                     }]);
                 }
                 self.ensure_listener_started();
@@ -938,6 +941,7 @@ impl ChatBackend for KeybaseBackend {
                         conversation_id,
                         message_id,
                         message: None,
+                        gone: false,
                     }]);
                 };
                 let dedupe_key = format!("linked_message:{}:{}", conversation_id.0, message_id.0);
@@ -6278,41 +6282,44 @@ fn run_load_linked_message(
     raw_conversation_id: Vec<u8>,
     path: PathBuf,
 ) {
-    let message = message_id
-        .0
-        .parse::<u64>()
-        .ok()
-        .and_then(|id| {
-            // The query returns messages strictly older than the pivot.
-            let pivot = MessageId::new((id + 1).to_string());
-            let runtime = Builder::new_current_thread().enable_all().build().ok()?;
-            let conversation_id = conversation_id.clone();
-            runtime
-                .block_on(async move {
-                    let transport = FramedMsgpackTransport::connect(&path).await?;
-                    let mut client = KeybaseRpcClient::new(transport);
-                    fetch_thread_messages_before_anchor_impl(
-                        &mut client,
-                        &conversation_id,
-                        &raw_conversation_id,
-                        &pivot,
-                        1,
-                        false,
-                    )
-                    .await
-                })
-                .ok()
-        })
+    // `None` when Keybase could not be asked or did not answer: the message
+    // is then unreadable now, not gone.
+    let page = message_id.0.parse::<u64>().ok().and_then(|id| {
+        // The query returns messages strictly older than the pivot.
+        let pivot = MessageId::new((id + 1).to_string());
+        let runtime = Builder::new_current_thread().enable_all().build().ok()?;
+        let conversation_id = conversation_id.clone();
+        runtime
+            .block_on(async move {
+                let transport = FramedMsgpackTransport::connect(&path).await?;
+                let mut client = KeybaseRpcClient::new(transport);
+                fetch_thread_messages_before_anchor_impl(
+                    &mut client,
+                    &conversation_id,
+                    &raw_conversation_id,
+                    &pivot,
+                    1,
+                    false,
+                )
+                .await
+            })
+            .ok()
+    });
+    let answered = page.is_some();
+    let message = page
         .and_then(|page| {
             page.messages
                 .into_iter()
                 .find(|message| message.id == message_id)
         })
         .and_then(linked_message_unless_deleted);
+    // Keybase answered without it, or with it deleted: it is gone.
+    let gone = answered && message.is_none();
     let _ = sender.send(BackendEvent::LinkedMessageLoaded {
         conversation_id,
         message_id,
         message,
+        gone,
     });
 }
 

@@ -123,6 +123,32 @@ pub(crate) fn parse_settings(raw: &str) -> SettingsModel {
             continue;
         }
 
+        // Slackbase "Save for later": references only (conversation id,
+        // message id, when saved); a damaged entry is dropped, never shown.
+        if let Some(account_id) = key.strip_prefix("saved.") {
+            let mut saved = Vec::new();
+            for entry in value.split(',').map(str::trim) {
+                if let Some(message) =
+                    crate::models::saved_messages::SavedMessage::from_setting(entry)
+                    && !saved
+                        .iter()
+                        .any(|known: &crate::models::saved_messages::SavedMessage| {
+                            known.is(&message.conversation_id, &message.message_id)
+                        })
+                {
+                    saved.push(message);
+                }
+            }
+            crate::models::saved_messages::sort_saved(&mut saved);
+            saved.truncate(crate::models::saved_messages::MAX_SAVED);
+            if !account_id.is_empty() && !saved.is_empty() {
+                settings
+                    .saved_messages
+                    .insert(account_id.to_string(), saved);
+            }
+            continue;
+        }
+
         if let Some(conversation_id) = key.strip_prefix("dismissed_pinned.") {
             if !value.is_empty() {
                 settings
@@ -351,6 +377,24 @@ pub(crate) fn serialize_settings(settings: &SettingsModel) -> String {
             .collect::<Vec<_>>();
         if !account_id.trim().is_empty() && !keys.is_empty() {
             content.push_str(&format!("starred.{account_id}={}\n", keys.join(",")));
+        }
+    }
+
+    let mut saved_accounts = settings.saved_messages.iter().collect::<Vec<_>>();
+    saved_accounts.sort_by(|left, right| left.0.cmp(right.0));
+    for (account_id, saved) in saved_accounts {
+        let entries = saved
+            .iter()
+            .filter(|message| {
+                crate::models::saved_messages::is_savable(
+                    &message.conversation_id,
+                    &message.message_id,
+                )
+            })
+            .map(crate::models::saved_messages::SavedMessage::to_setting)
+            .collect::<Vec<_>>();
+        if !account_id.trim().is_empty() && !entries.is_empty() {
+            content.push_str(&format!("saved.{account_id}={}\n", entries.join(",")));
         }
     }
 

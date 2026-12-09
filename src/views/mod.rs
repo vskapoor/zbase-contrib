@@ -23,6 +23,7 @@ pub mod preferences;
 pub mod profile;
 mod quick_react_placement;
 pub mod right_pane;
+pub mod saved;
 pub mod scaled_image;
 pub mod search;
 pub mod select;
@@ -1264,6 +1265,7 @@ pub(crate) fn selected_icon(path: &'static str) -> &'static str {
         "assets/icons/arrow-down-up.svg" => "assets/icons/arrow-down-up-fill.svg",
         "assets/icons/arrow-down-circle.svg" => "assets/icons/arrow-down-circle-fill.svg",
         "assets/icons/thread.svg" => "assets/icons/thread-fill.svg",
+        "assets/icons/bookmark.svg" => "assets/icons/bookmark-fill.svg",
         other => other,
     }
 }

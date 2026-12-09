@@ -73,6 +73,7 @@ impl MainPanelHost {
             ),
             Route::Activity { .. } => InboxView.render(&models.notifications, cx),
             Route::Threads { .. } => crate::views::threads::ThreadsView.render(models, cx),
+            Route::Saved { .. } => crate::views::saved::SavedView.render(models, cx),
             // Settings open in their own window; this route never stays current.
             Route::Preferences => crate::views::page_header("Settings", None, None),
             Route::ActiveCall { .. } => CallWindow.render(&models.call),

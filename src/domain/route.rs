@@ -24,6 +24,10 @@ pub enum Route {
     Threads {
         workspace_id: WorkspaceId,
     },
+    /// Slackbase: messages the person saved for later, in the main panel.
+    Saved {
+        workspace_id: WorkspaceId,
+    },
     Preferences,
     ActiveCall {
         workspace_id: WorkspaceId,
@@ -49,6 +53,7 @@ impl Route {
             Self::Search { query, .. } => format!("search:{query}"),
             Self::Activity { .. } => "activity".to_string(),
             Self::Threads { .. } => "threads".to_string(),
+            Self::Saved { .. } => "saved".to_string(),
             Self::Preferences => "preferences".to_string(),
             Self::ActiveCall { call_id, .. } => format!("call:{}", call_id.0),
         }
