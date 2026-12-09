@@ -12,6 +12,18 @@ impl AppWindow {
             .then_some(thread.root_message_id.as_ref())
             .flatten()
             .map(|root| (&self.models.timeline.conversation_id, root));
+        self.shown_message(message_id)
+            .and_then(|message| failed_attachment_retry_action(message, open_thread))
+    }
+
+    /// Whether this is a failed message carrying the person's own file. Such a message is
+    /// never retried as text: that would drop the file and post only its caption.
+    pub(super) fn is_failed_file_message(&self, message_id: &MessageId) -> bool {
+        self.shown_message(message_id)
+            .is_some_and(carries_failed_local_file)
+    }
+
+    fn shown_message(&self, message_id: &MessageId) -> Option<&MessageRecord> {
         self.models
             .timeline
             .rows
@@ -24,9 +36,25 @@ impl AppWindow {
                 }
                 _ => None,
             })
-            .or_else(|| thread.replies.iter().find(|reply| reply.id == *message_id))
-            .and_then(|message| failed_attachment_retry_action(message, open_thread))
+            .or_else(|| {
+                self.models
+                    .thread_pane
+                    .replies
+                    .iter()
+                    .find(|reply| reply.id == *message_id)
+            })
     }
+}
+
+/// What the person sees on Retry of a failed file reply whose thread is not open.
+pub(super) const OPEN_THREAD_TO_RETRY: &str = "Open its thread to send this file again.";
+
+fn carries_failed_local_file(message: &MessageRecord) -> bool {
+    message.send_state == MessageSendState::Failed
+        && matches!(
+            message.attachments.first().and_then(|attachment| attachment.source.as_ref()),
+            Some(AttachmentSource::LocalPath(path)) if !path.trim().is_empty()
+        )
 }
 
 /// A failed message with a file is sent again from the same file, with the same caption and
@@ -199,10 +227,24 @@ mod tests {
 
     #[test]
     fn a_thread_reply_waits_for_its_thread_to_be_open() {
-        // With the thread closed nothing could send it, so it stays rather than vanishing.
-        let mut message = failed_file_message("");
-        message.thread_root_id = Some(MessageId::new("41"));
-        assert!(failed_attachment_retry_action(&message, None).is_none());
+        // With the thread closed nothing could send it, so it stays rather than vanishing,
+        // and it is still known as a file so Retry never falls back to posting its caption.
+        for caption in ["", "for Monday"] {
+            let mut message = failed_file_message(caption);
+            message.thread_root_id = Some(MessageId::new("41"));
+            assert!(failed_attachment_retry_action(&message, None).is_none());
+            assert!(carries_failed_local_file(&message), "{caption:?}");
+        }
+    }
+
+    #[test]
+    fn only_failed_messages_with_the_persons_file_count_as_failed_files() {
+        let mut sent = failed_file_message("x");
+        sent.send_state = MessageSendState::Sent;
+        assert!(!carries_failed_local_file(&sent));
+        let mut text = failed_file_message("x");
+        text.attachments.clear();
+        assert!(!carries_failed_local_file(&text));
     }
 
     #[test]
