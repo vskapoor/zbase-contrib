@@ -294,3 +294,69 @@ fn quick_switcher_backend_completion_is_forwarded_to_the_model() {
     models.apply_quick_switcher_message_results(&[], true);
     assert!(!models.quick_switcher.loading_messages);
 }
+
+fn plain_result(id: &str) -> QuickSwitcherResult {
+    QuickSwitcherResult {
+        label: id.into(),
+        sublabel: None,
+        kind: QuickSwitcherResultKind::Channel,
+        route: Route::WorkspaceHome {
+            workspace_id: WorkspaceId::new("w"),
+        },
+        conversation_id: ConversationId::new(id),
+        message_id: None,
+        match_ranges: vec![],
+        username_match: None,
+        strong_navigation_match: true,
+        author_id: None,
+        timestamp_ms: None,
+    }
+}
+
+/// Slackbase (Slack-style layout): "Find in #general" sits above the
+/// results. Up from the first result reaches it, Down leaves it, and it is
+/// never there without a conversation to find in.
+#[test]
+fn find_row_sits_above_the_results_for_the_arrow_keys() {
+    for query in ["", "gen"] {
+        let mut models = AppModels::empty_with_settings(SettingsModel::default());
+        models.quick_switcher.query = query.into();
+        models.quick_switcher.results = vec![plain_result("a"), plain_result("b")];
+        models.quick_switcher.find_row = Some("#general".into());
+        models.move_quick_switcher_selection(1);
+        assert_eq!(models.quick_switcher.selected_index, 1, "{query:?}");
+        models.move_quick_switcher_selection(-1);
+        models.move_quick_switcher_selection(-1);
+        assert!(models.quick_switcher.find_row_selected, "{query:?}");
+        // Up again stays on it; Down goes back to the first result.
+        models.move_quick_switcher_selection(-1);
+        assert!(models.quick_switcher.find_row_selected, "{query:?}");
+        models.move_quick_switcher_selection(1);
+        assert!(!models.quick_switcher.find_row_selected, "{query:?}");
+        assert_eq!(models.quick_switcher.selected_index, 0, "{query:?}");
+        // Typing moves the keyboard back to the results.
+        models.move_quick_switcher_selection(-1);
+        models.quick_switcher.begin_query("x".into(), false);
+        assert!(!models.quick_switcher.find_row_selected, "{query:?}");
+
+        models.quick_switcher.find_row = None;
+        models.quick_switcher.selected_index = 0;
+        models.move_quick_switcher_selection(-1);
+        assert!(!models.quick_switcher.find_row_selected, "{query:?}");
+    }
+}
+
+#[test]
+fn find_row_names_the_open_conversation_only() {
+    let mut models = AppModels::empty_with_settings(SettingsModel::default());
+    assert_eq!(models.find_row_label(), None);
+    models.conversation.summary = channel_summary("c", "general");
+    models.navigation.current = Route::Channel {
+        workspace_id: WorkspaceId::new("w"),
+        channel_id: crate::domain::ids::ChannelId::new("c"),
+    };
+    assert_eq!(models.find_row_label().as_deref(), Some("#general"));
+    models.toggle_quick_switcher();
+    assert_eq!(models.quick_switcher.find_row.as_deref(), Some("#general"));
+    assert!(!models.quick_switcher.find_row_selected);
+}

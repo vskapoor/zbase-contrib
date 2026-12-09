@@ -1581,11 +1581,12 @@ impl TimelineList {
             })
             .when_some(hover_geometry, |container, geometry| container.child({
                 // Slackbase: Slack's floating bar: react, reply in thread,
-                // share (copy a link), and More for the rest.
+                // and More for the rest (copy link included).
                 let message_id = message.id.clone();
                 let menu_items = MessageMenuItem::for_message(bar.facts);
-                let toolbar_size = toolbar_size(MessageBarButton::ALL.len());
-                let bar_buttons: Vec<AnyElement> = MessageBarButton::ALL
+                let buttons = MessageBarButton::for_message(bar.facts);
+                let toolbar_size = toolbar_size(buttons.len());
+                let bar_buttons: Vec<AnyElement> = buttons
                     .iter()
                     .enumerate()
                     .map(|(index, button)| {
@@ -1597,11 +1598,15 @@ impl TimelineList {
                         let icon = match button {
                             MessageBarButton::React => "assets/icons/emoji.svg",
                             MessageBarButton::Reply => crate::views::threads::THREAD_ICON,
-                            MessageBarButton::Share => "assets/icons/link.svg",
+                            MessageBarButton::Save if bar.facts.is_saved => {
+                                crate::views::selected_icon(crate::views::saved::SAVED_ICON)
+                            }
+                            MessageBarButton::Save => crate::views::saved::SAVED_ICON,
                             MessageBarButton::More => "assets/icons/more-horizontal.svg",
                         };
                         Self::bar_button(
                             button,
+                            button.label_for(bar.facts),
                             &message.id.0,
                             icon,
                             focused,
@@ -1643,7 +1648,7 @@ impl TimelineList {
                             )
                         }))
                         .collect();
-                    let menu_width = if menu.confirmation.is_some() { 260. } else { 170. };
+                    let menu_width = if menu.confirmation.is_some() { 260. } else { 200. };
                     gpui_kit::anchored()
                         .anchor(gpui_kit::Anchor::TopRight)
                         .offset(gpui_kit::point(px(0.), px(4.)))
@@ -2295,6 +2300,7 @@ impl TimelineList {
     /// ring; `pressed` keeps More filled while its menu is open.
     fn bar_button(
         button: MessageBarButton,
+        label: &'static str,
         message_key: &str,
         icon: &'static str,
         focused: bool,
@@ -2304,12 +2310,12 @@ impl TimelineList {
         let prefix = match button {
             MessageBarButton::React => "message-bar-react",
             MessageBarButton::Reply => "message-thread",
-            MessageBarButton::Share => "message-bar-share",
+            MessageBarButton::Save => "message-bar-save",
             MessageBarButton::More => "message-bar-more",
         };
         // G3 (E6): "Reply in thread" names its key, T, as Slack's does.
         let tooltip = crate::views::tooltip::TextTooltip::single_line_maybe_shortcut(
-            button.label().to_string(),
+            label.to_string(),
             (button == MessageBarButton::Reply).then(|| "T".to_string()),
         );
         div()

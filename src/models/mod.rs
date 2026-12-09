@@ -908,25 +908,46 @@ impl AppModels {
     }
 
     pub fn move_quick_switcher_selection(&mut self, direction: isize) {
+        let has_find_row = self.quick_switcher.find_row.is_some();
+        // Slackbase (Slack-style layout): the "Find in" row sits above the
+        // results. Down leaves it for the first result; Up from the first
+        // result reaches it.
+        if self.quick_switcher.find_row_selected {
+            if direction > 0 && !self.quick_switcher.results.is_empty() {
+                self.quick_switcher.find_row_selected = false;
+                self.quick_switcher.selection_is_explicit = true;
+            }
+            return;
+        }
         if self.quick_switcher.results.is_empty() {
             self.quick_switcher.selected_index = 0;
+            self.quick_switcher.find_row_selected = has_find_row && direction < 0;
             return;
         }
         self.quick_switcher.selection_is_explicit = true;
         if !self.quick_switcher.query.trim().is_empty() {
             let indices = self.quick_switcher.search_sections().indices();
             if indices.is_empty() {
+                self.quick_switcher.find_row_selected = has_find_row && direction < 0;
                 return;
             }
             let current = indices
                 .iter()
                 .position(|index| *index == self.quick_switcher.selected_index)
                 .unwrap_or(0);
+            if current == 0 && direction < 0 && has_find_row {
+                self.quick_switcher.find_row_selected = true;
+                return;
+            }
             let next = (current as isize + direction).clamp(0, indices.len() as isize - 1) as usize;
             self.quick_switcher.selected_index = indices[next];
             return;
         }
         let current = self.quick_switcher.selected_index as isize;
+        if current == 0 && direction < 0 && has_find_row {
+            self.quick_switcher.find_row_selected = true;
+            return;
+        }
         let next =
             (current + direction).clamp(0, self.quick_switcher.results.len() as isize - 1) as usize;
         self.quick_switcher.selected_index = next;
@@ -1898,7 +1919,26 @@ impl AppModels {
         self.dismiss_overlays();
         self.overlay.quick_switcher_open = next;
         if next {
+            self.quick_switcher.find_row = self.find_row_label();
+            self.quick_switcher.find_row_selected = false;
             self.update_quick_switcher_query(String::new());
+        }
+    }
+
+    /// Slackbase (Slack-style layout): the "Find in" row's conversation
+    /// name ("#general", or a person), while a conversation is open.
+    pub fn find_row_label(&self) -> Option<String> {
+        match self.navigation.current {
+            Route::Channel { .. } => {
+                let summary = &self.conversation.summary;
+                Some(
+                    summary
+                        .simple_team_label()
+                        .unwrap_or_else(|| format!("#{}", summary.title)),
+                )
+            }
+            Route::DirectMessage { .. } => Some(self.conversation.summary.title.clone()),
+            _ => None,
         }
     }
 

@@ -93,6 +93,15 @@ impl OverlayHost {
             || overlay.command_palette_open
             || overlay.fullscreen_image.is_some()
             || overlay.file_upload_lightbox.is_some();
+        // Slackbase (Slack-style layout): Search opens as a list from the
+        // top bar's field, over an undimmed window; a click outside still
+        // closes it.
+        let dims = has_backdrop
+            && !(overlay.quick_switcher_open
+                && !overlay.new_chat_open
+                && !overlay.command_palette_open
+                && overlay.fullscreen_image.is_none()
+                && overlay.file_upload_lightbox.is_none());
 
         div()
             .absolute()
@@ -104,11 +113,13 @@ impl OverlayHost {
             .id("overlay-root")
             .on_scroll(cx.listener(AppWindow::consume_scroll_wheel))
             .on_mouse_move(cx.listener(AppWindow::consume_mouse_move))
-            .when(has_backdrop, |d| {
+            .when(dims, |d| {
                 d.bg(tint(0x000000, if is_dark_theme() { 0.50 } else { 0.25 }))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.dismiss_overlays(cx);
-                    }))
+            })
+            .when(has_backdrop, |d| {
+                d.on_click(cx.listener(|this, _, _, cx| {
+                    this.dismiss_overlays(cx);
+                }))
             })
             .when(overlay.new_chat_open, |container| {
                 container.child(new_chat::render_new_chat_modal(
@@ -125,6 +136,7 @@ impl OverlayHost {
                     quick_switcher_indexing_status,
                     quick_switcher_hits,
                     conversation_avatars,
+                    f32::from(viewport.width),
                     cx,
                 ))
             })
@@ -581,6 +593,7 @@ impl OverlayHost {
         quick_switcher_indexing_status: Option<&str>,
         hits: &HashMap<usize, SearchResultContext>,
         conversation_avatars: &HashMap<String, crate::models::sidebar_model::SidebarAvatar>,
+        viewport_width: f32,
         cx: &mut Context<AppWindow>,
     ) -> AnyElement {
         let query_empty = quick_switcher.query.trim().is_empty();
@@ -608,6 +621,14 @@ impl OverlayHost {
         }
 
         let mut results = div().px_2().py_2().flex().flex_col().gap(px(10.));
+        // Slackbase (Slack-style layout): "Find in #general ⌘F" first.
+        if let Some(name) = quick_switcher.find_row.as_ref() {
+            results = results.child(Self::quick_switcher_find_row(
+                name,
+                quick_switcher.find_row_selected,
+                cx,
+            ));
+        }
         if query_empty {
             if !unread_indices.is_empty() {
                 results = results.child(Self::quick_switcher_section(
@@ -707,9 +728,17 @@ impl OverlayHost {
                 .child(div().pl(px(2.)).child(label))
         };
 
+        // Slackbase (Slack-style layout): opens over the top bar's Search
+        // field, at its width, so the field reads as opening into the list.
         div()
-            .mt(px(OVERLAY_TOP_PX))
-            .w(px(480.))
+            .id("quick-switcher-panel")
+            // Clicks inside don't reach the backdrop, which closes it.
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .mt(px(5.))
+            .w(px(crate::views::app_window::search_field_width(
+                viewport_width,
+            )
+            .max(420.)))
             .max_h(px(560.))
             .rounded_xl()
             .border_1()
@@ -770,6 +799,44 @@ impl OverlayHost {
                     .child(div().flex_1())
                     .child(hint(vec!["⌘K"], "Toggle")),
             )
+            .into_any_element()
+    }
+
+    /// Slackbase (Slack-style layout): the Search list's first choice,
+    /// "Find in #general ⌘F", which opens the find bar.
+    fn quick_switcher_find_row(
+        name: &str,
+        selected: bool,
+        cx: &mut Context<AppWindow>,
+    ) -> AnyElement {
+        div()
+            .id("quick-switcher-find-in-conversation")
+            .min_h(typography::font_px(36.))
+            .px_2()
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .rounded(px(7.))
+            .cursor(gpui_kit::CursorStyle::PointingHand)
+            .text_size(typography::font_px(14.))
+            .text_color(rgb(text_primary()))
+            .when(selected, |row| row.bg(rgb(crate::views::accent_soft())))
+            .when(!selected, |row| {
+                row.hover(|style| style.bg(tint(text_primary(), 0.07)))
+            })
+            .on_click(cx.listener(|this, _, window, cx| {
+                cx.stop_propagation();
+                this.find_in_conversation_from_search(window, cx);
+            }))
+            .child(icon_asset("assets/icons/search.svg", 14., text_secondary()))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .truncate()
+                    .child(format!("Find in {name}")),
+            )
+            .child(keycap(shortcut_label("⌘F")))
             .into_any_element()
     }
 

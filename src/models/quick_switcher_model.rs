@@ -41,6 +41,11 @@ pub struct QuickSwitcherModel {
     pub selected_index: usize,
     pub loading_messages: bool,
     pub selection_is_explicit: bool,
+    /// Slackbase (Slack-style layout): "Find in #general", the list's first
+    /// choice while a conversation is open (its name here); `None` elsewhere.
+    pub find_row: Option<String>,
+    /// The keyboard is on the "Find in" row rather than a result.
+    pub find_row_selected: bool,
 }
 
 #[derive(Default)]
@@ -68,6 +73,7 @@ impl QuickSwitcherModel {
     pub fn begin_query(&mut self, query: String, search_messages: bool) {
         self.query = query;
         self.selection_is_explicit = false;
+        self.find_row_selected = false;
         self.loading_messages = search_messages;
         self.results
             .retain(|result| result.kind != QuickSwitcherResultKind::Message);

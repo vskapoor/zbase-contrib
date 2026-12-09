@@ -3,7 +3,10 @@ mod bots;
 mod catch_up;
 pub(crate) mod downloads;
 mod files;
+mod layout;
 mod team_details;
+mod top_bar;
+pub(crate) use top_bar::search_field_width;
 mod unread_jump;
 mod update_notes;
 mod updates;
@@ -473,6 +476,11 @@ pub struct AppWindow {
     pending_file_upload_caption_focus: bool,
     pending_emoji_picker_focus: bool,
     sidebar_handles: SidebarHandles,
+    /// Slackbase: focus for the Slack-style layout's controls.
+    layout_focus: crate::views::layout_controls::LayoutFocus,
+    /// Slackbase: the conversation whose Files tab is showing; every other
+    /// conversation shows Messages.
+    files_tab_for: Option<ConversationId>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -535,7 +543,6 @@ struct SyncCache {
 
 #[derive(Clone, Debug, PartialEq)]
 struct SidebarViewState {
-    update_available: bool,
     reduced_motion: bool,
     sidebar: SidebarModel,
     connectivity: Connectivity,
@@ -546,8 +553,6 @@ struct SidebarViewState {
     theme: crate::app::theme::ThemeVariant,
     text_size: crate::models::settings_model::TextSize,
     window_active: bool,
-    can_go_back: bool,
-    can_go_forward: bool,
     threads_row: crate::views::sidebar::ThreadsRowState,
 }
 
@@ -561,6 +566,13 @@ struct CachedSidebarView {
     /// A press outside that just closed a menu; the same press must not
     /// reopen it when it lands on the menu's own button.
     menu_dismissed: Option<(SidebarMenu, Instant)>,
+    /// Slackbase: focus for the list head's Recent menu and compose button.
+    layout_focus: crate::views::layout_controls::LayoutFocus,
+    /// The layout control the keyboard is on, told by the window each frame
+    /// (this view is cached, so it can't watch focus itself).
+    focused: Option<crate::views::layout_controls::LayoutControl>,
+    /// The Recent menu's item the keyboard is on.
+    menu_highlighted: Option<usize>,
 }
 
 #[derive(Clone)]
@@ -646,7 +658,12 @@ impl BenchScriptConfig {
 }
 
 impl CachedSidebarView {
-    fn new(owner: WeakEntity<AppWindow>, state: SidebarViewState, handles: SidebarHandles) -> Self {
+    fn new(
+        owner: WeakEntity<AppWindow>,
+        state: SidebarViewState,
+        handles: SidebarHandles,
+        layout_focus: crate::views::layout_controls::LayoutFocus,
+    ) -> Self {
         Self {
             owner,
             state,
@@ -654,13 +671,67 @@ impl CachedSidebarView {
             handles,
             menu: None,
             menu_dismissed: None,
+            layout_focus,
+            focused: None,
+            menu_highlighted: None,
         }
     }
 
     fn open_menu(&mut self, menu: Option<SidebarMenu>, cx: &mut Context<Self>) {
         if self.menu != menu {
             self.menu = menu;
+            self.menu_highlighted = None;
             cx.notify();
+        }
+    }
+
+    /// Repaints the list head when the keyboard moves onto or off its controls.
+    fn set_focused(
+        &mut self,
+        focused: Option<crate::views::layout_controls::LayoutControl>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.focused != focused {
+            self.focused = focused;
+            cx.notify();
+        }
+    }
+
+    /// Slackbase: the Recent menu by keyboard. Opens it on its first item, or
+    /// moves the highlight (`step` of +1 or -1), wrapping at the ends.
+    fn step_list_view_menu(&mut self, step: isize, cx: &mut Context<Self>) {
+        let len = crate::views::sidebar::LIST_VIEW_MENU_LEN as isize;
+        if self.menu != Some(SidebarMenu::Order) {
+            self.menu = Some(SidebarMenu::Order);
+            self.menu_highlighted = Some(0);
+        } else {
+            let current = self.menu_highlighted.map_or(-1, |index| index as isize);
+            let next = if current < 0 && step < 0 {
+                len - 1
+            } else {
+                (current + step).rem_euclid(len)
+            };
+            self.menu_highlighted = Some(next as usize);
+        }
+        cx.notify();
+    }
+
+    /// Return or Space on Recent: opens the menu on its first item, or picks
+    /// the highlighted item (closing the menu).
+    fn activate_list_view_menu(&mut self, cx: &mut Context<Self>) {
+        let Some(index) = self
+            .menu_highlighted
+            .filter(|_| self.menu == Some(SidebarMenu::Order))
+        else {
+            self.step_list_view_menu(1, cx);
+            return;
+        };
+        self.open_menu(None, cx);
+        let unread_only = self.state.sidebar.unread_only;
+        match index {
+            0 => self.sidebar_set_mode(SidebarMode::Recent, cx),
+            1 => self.sidebar_set_mode(SidebarMode::Grouped, cx),
+            _ => self.sidebar_set_unread_only(!unread_only, cx),
         }
     }
 
@@ -677,13 +748,11 @@ impl Render for CachedSidebarView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         window.set_rem_size(px(16. * self.state.text_size.scale()));
         let chrome = SidebarChrome {
-            update_available: self.state.update_available,
             reduced_motion: self.state.reduced_motion,
-            can_go_back: self.state.can_go_back,
-            can_go_forward: self.state.can_go_forward,
-            search_open: matches!(self.state.current_route, Route::Search { .. }),
             menu: self.menu,
             threads: self.state.threads_row,
+            focused: self.focused,
+            menu_highlighted: self.menu_highlighted,
         };
         typography::with_sidebar_size(self.state.text_size, || {
             with_theme(self.state.theme, || {
@@ -698,6 +767,7 @@ impl Render for CachedSidebarView {
                         self.hovered_row.as_deref(),
                         &self.handles,
                         chrome,
+                        &self.layout_focus,
                         cx,
                     )
                 })
@@ -1059,6 +1129,7 @@ impl AppWindow {
         sidebar_filter_input: Entity<TextField>,
         members_filter_input: Entity<TextField>,
         notification_selects: [Entity<StyledSelect>; 2],
+        layout_focus: crate::views::layout_controls::LayoutFocus,
     ) -> Self {
         let last_timeline_message_count = timeline_message_count(&models);
         let last_timeline_latest_message_id = latest_timeline_message_id(&models.timeline.rows);
@@ -1221,6 +1292,8 @@ impl AppWindow {
             pending_file_upload_caption_focus: false,
             pending_emoji_picker_focus: false,
             sidebar_handles,
+            layout_focus,
+            files_tab_for: None,
         }
     }
 
@@ -3805,7 +3878,12 @@ impl AppWindow {
                 }
             }
             DemoScene::FilesMedia | DemoScene::FilesDocuments | DemoScene::FilesEmpty => {
-                self.open_files_pane(cx);
+                // Slackbase (Slack-style layout): files show in the Files tab.
+                self.set_conversation_tab(
+                    crate::views::conversation::ConversationTab::Files,
+                    window,
+                    cx,
+                );
                 if scene == DemoScene::FilesDocuments {
                     self.select_files_tab(crate::views::right_pane::files::FilesTab::Documents, cx);
                 }
@@ -4337,7 +4415,6 @@ impl AppWindow {
 
     fn sidebar_view_state(&self) -> SidebarViewState {
         SidebarViewState {
-            update_available: self.update_ui.snapshot.has_reminder(),
             reduced_motion: self.models.settings.reduced_motion,
             sidebar: self.models.sidebar.clone(),
             connectivity: self.models.app.connectivity.clone(),
@@ -4348,8 +4425,6 @@ impl AppWindow {
             theme: self.resolved_theme,
             text_size: self.models.settings.text_size,
             window_active: self.window_is_focused,
-            can_go_back: !self.models.navigation.back_stack.is_empty(),
-            can_go_forward: !self.models.navigation.forward_stack.is_empty(),
             threads_row: self.threads_row_state(),
         }
     }
@@ -4372,7 +4447,12 @@ impl AppWindow {
         if self.sidebar_view.is_none() {
             let owner = cx.entity().downgrade();
             self.sidebar_view = Some(cx.new(|_| {
-                CachedSidebarView::new(owner, sidebar_state.clone(), self.sidebar_handles.clone())
+                CachedSidebarView::new(
+                    owner,
+                    sidebar_state.clone(),
+                    self.sidebar_handles.clone(),
+                    self.layout_focus.clone(),
+                )
             }));
         }
         if let Some(sidebar_view) = self.sidebar_view.as_ref() {
@@ -6625,6 +6705,8 @@ impl AppWindow {
         self.unread_jump = None;
         self.capture_live_inputs(cx);
         self.models.dismiss_overlays();
+        // Slackbase: a message is shown in the Messages tab.
+        self.show_messages_tab();
         let route_changed = self.models.navigation.current != route;
         // Same as navigate_to: switching conversations should close any right pane.
         if route_changed
@@ -10062,6 +10144,8 @@ impl AppWindow {
         ) {
             return;
         }
+        // Slackbase: find works on the messages, so they come into view.
+        self.show_messages_tab();
         let conversation_id = self.models.conversation.summary.id.clone();
         let anchor_timestamp_ms = self.find_in_chat_anchor_timestamp();
         self.models
@@ -10249,6 +10333,9 @@ impl AppWindow {
     }
 
     fn jump_to_find_match(&mut self, message_id: MessageId, cx: &mut Context<Self>) {
+        // Slackbase: matches (and "Show in conversation" from Files) are
+        // shown in the Messages tab.
+        self.show_messages_tab();
         self.models.timeline.pending_scroll_target = Some(message_id.clone());
         self.models.timeline.highlighted_message_id = Some(message_id.clone());
         self.apply_pending_timeline_scroll_target();
@@ -11191,9 +11278,26 @@ impl AppWindow {
     fn open_files_pane_action(
         &mut self,
         _: &commands::OpenFilesPane,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Slackbase (Slack-style layout): ⇧⌘F shows the Files tab (and
+        // back to Messages when it already shows).
+        if matches!(
+            self.models.navigation.current,
+            Route::Channel { .. } | Route::DirectMessage { .. }
+        ) {
+            let tab = match self.conversation_tab() {
+                crate::views::conversation::ConversationTab::Files => {
+                    crate::views::conversation::ConversationTab::Messages
+                }
+                crate::views::conversation::ConversationTab::Messages => {
+                    crate::views::conversation::ConversationTab::Files
+                }
+            };
+            self.set_conversation_tab(tab, window, cx);
+            return;
+        }
         self.open_files_pane(cx);
     }
 
@@ -11249,7 +11353,8 @@ impl AppWindow {
         let in_conversation = matches!(
             self.models.navigation.current,
             Route::Channel { .. } | Route::DirectMessage { .. }
-        );
+        ) && self.conversation_tab()
+            == crate::views::conversation::ConversationTab::Messages;
         match self.models.timeline.highlighted_message_id.clone() {
             // Slack's T only opens: on the open thread's own message it leaves
             // the panel as it is (Enter keeps Zbase's toggle).
@@ -11291,7 +11396,9 @@ impl AppWindow {
             return;
         }
         if self.models.overlay.quick_switcher_open {
-            if let Some(selected) = self.models.quick_switcher_selected_result().cloned() {
+            if self.models.quick_switcher.find_row_selected {
+                self.find_in_conversation_from_search(window, cx);
+            } else if let Some(selected) = self.models.quick_switcher_selected_result().cloned() {
                 if selected.kind != QuickSwitcherResultKind::Message {
                     self.models
                         .record_quick_switcher_selection_affinity(&selected.conversation_id);
@@ -11739,6 +11846,8 @@ impl AppWindow {
                 self.models.navigation.current,
                 Route::Channel { .. } | Route::DirectMessage { .. }
             )
+            // Slackbase: not while the Files tab hides the messages.
+            && self.conversation_tab() == crate::views::conversation::ConversationTab::Messages
     }
 
     /// Slackbase: Shift-Tab in the composer moves to the messages, on the
@@ -11896,14 +12005,14 @@ impl AppWindow {
             return;
         }
         let current = self.models.timeline.bar_focus;
+        let buttons = crate::models::timeline_model::MessageBarButton::for_message(
+            self.keyboard_message_facts(&message_id),
+        )
+        .len();
         let next = if !forward && current == Some(0) {
             None
         } else {
-            crate::models::timeline_model::step_choice(
-                current,
-                crate::models::timeline_model::MessageBarButton::ALL.len(),
-                forward,
-            )
+            crate::models::timeline_model::step_choice(current, buttons, forward)
         };
         self.show_keyboard_message(message_id, cx);
         self.models.timeline.bar_focus = next;
@@ -11978,9 +12087,18 @@ impl AppWindow {
                 self.clear_hovered_message_immediate(cx);
                 self.open_thread(message_id, window, cx);
             }
-            MessageBarButton::Share => {
-                self.clear_hovered_message_immediate(cx);
-                self.copy_message_link(message_id, cx);
+            MessageBarButton::Save => {
+                // Same rules as the More menu: the items it would offer.
+                use crate::models::timeline_model::MessageMenuItem;
+                let save = if menu_items.contains(&MessageMenuItem::Unsave) {
+                    false
+                } else if menu_items.contains(&MessageMenuItem::Save) {
+                    true
+                } else {
+                    return;
+                };
+                let conversation_id = self.models.timeline.conversation_id.clone();
+                self.set_message_saved(&conversation_id, &message_id, save, cx);
             }
         }
     }
@@ -12027,6 +12145,7 @@ impl AppWindow {
         self.models.timeline.message_menu = None;
         self.clear_hovered_message_immediate(cx);
         match item {
+            MessageMenuItem::CopyLink => self.copy_message_link(message_id, cx),
             MessageMenuItem::CopyText => self.copy_message_text(message_id, cx),
             MessageMenuItem::Save if facts.can_save => {
                 self.set_message_saved(&conversation_id, &message_id, true, cx)
@@ -12118,26 +12237,37 @@ impl AppWindow {
         let Some(message_id) = self.models.timeline.highlighted_message_id.clone() else {
             return false;
         };
-        let Some(button) = crate::models::timeline_model::MessageBarButton::ALL.get(index) else {
+        let facts = self.keyboard_message_facts(&message_id);
+        let Some(button) = crate::models::timeline_model::MessageBarButton::for_message(facts)
+            .get(index)
+            .copied()
+        else {
             return false;
         };
-        let facts = self
-            .models
+        let items = crate::models::timeline_model::MessageMenuItem::for_message(facts);
+        self.activate_message_bar_button(button, message_id, false, items, window, cx);
+        true
+    }
+
+    /// What the bar and its menu need to know about the keyboard's message
+    /// in the conversation (the keyboard's bar is never the thread pane's).
+    fn keyboard_message_facts(
+        &self,
+        message_id: &MessageId,
+    ) -> crate::models::timeline_model::MessageMenuFacts {
+        self.models
             .timeline
             .rows
             .iter()
             .find_map(|row| match row {
                 crate::models::timeline_model::TimelineRow::Message(row)
-                    if row.message.id == message_id =>
+                    if &row.message.id == message_id =>
                 {
                     Some(self.models.timeline.menu_facts(&row.message, false))
                 }
                 _ => None,
             })
-            .unwrap_or_default();
-        let items = crate::models::timeline_model::MessageMenuItem::for_message(facts);
-        self.activate_message_bar_button(*button, message_id, false, items, window, cx);
-        true
+            .unwrap_or_default()
     }
 }
 
@@ -12237,6 +12367,7 @@ impl Render for AppWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let render_t0 = Instant::now();
         self.close_offscreen_message_menu();
+        self.push_layout_focus_to_sidebar(window, cx);
         if let Some(root_id) = self.pending_open_thread.take() {
             self.open_thread_showing(root_id, window, cx);
         }
@@ -12448,12 +12579,13 @@ impl Render for AppWindow {
                         .h_full()
                         .w(px(shell_layout.pane_width + SHELL_GAP_PX))
                         .pr(px(SHELL_GAP_PX))
-                        .py(px(crate::views::PANEL_GAP_PX))
+                        // Slackbase: level with the conversation, under the top bar.
+                        .pb(px(crate::views::PANEL_GAP_PX))
                         .flex_shrink_0()
                         .when(shell_layout.overlay_right_pane, |pane| {
                             pane.absolute()
                                 .right_0()
-                                .top_0()
+                                .top(px(top_bar::TOP_BAR_PX))
                                 .bottom_0()
                                 .block_mouse_except_scroll()
                         })
@@ -12480,6 +12612,9 @@ impl Render for AppWindow {
                     // and the right pane float over it as opaque panels.
                     .bg(crate::views::sidebar_surface())
                     .overflow_hidden()
+                    // Slackbase: the list, conversation and side panel sit
+                    // under the bar across the top of the window.
+                    .pt(px(top_bar::TOP_BAR_PX))
                     .track_focus(&self.focus_handle)
                     .key_context("Workspace")
                     .capture_any_mouse_down(cx.listener(Self::record_mouse_down_window_origin))
@@ -12503,6 +12638,12 @@ impl Render for AppWindow {
                     .on_action(cx.listener(Self::catch_me_up_action))
                     .on_action(cx.listener(Self::toggle_details_pane_action))
                     .on_action(cx.listener(Self::open_files_pane_action))
+                    .on_action(cx.listener(Self::layout_next_action))
+                    .on_action(cx.listener(Self::layout_previous_action))
+                    .on_action(cx.listener(Self::layout_activate_action))
+                    .on_action(cx.listener(Self::layout_up_action))
+                    .on_action(cx.listener(Self::layout_down_action))
+                    .on_action(cx.listener(Self::layout_escape_action))
                     .on_action(cx.listener(Self::widen_right_pane_action))
                     .on_action(cx.listener(Self::narrow_right_pane_action))
                     .on_action(cx.listener(Self::widen_right_pane_more_action))
@@ -12573,6 +12714,7 @@ impl Render for AppWindow {
                         this.clear_hovered_message_immediate(cx);
                         this.clear_sidebar_hover_tooltip(cx);
                     })))
+                    .child(self.render_top_bar(window, cx))
                     .child({
                         let t = Instant::now();
                         let sidebar_row_count: usize = self
@@ -12595,21 +12737,13 @@ impl Render for AppWindow {
                                     None,
                                     &self.sidebar_handles,
                                     SidebarChrome {
-                                        update_available: self.update_ui.snapshot.has_reminder(),
                                         reduced_motion: self.models.settings.reduced_motion,
-                                        can_go_back: !self.models.navigation.back_stack.is_empty(),
-                                        can_go_forward: !self
-                                            .models
-                                            .navigation
-                                            .forward_stack
-                                            .is_empty(),
-                                        search_open: matches!(
-                                            self.models.navigation.current,
-                                            Route::Search { .. }
-                                        ),
                                         menu: None,
                                         threads: self.threads_row_state(),
+                                        focused: self.layout_focus.focused(window),
+                                        menu_highlighted: None,
                                     },
+                                    &self.layout_focus,
                                     cx,
                                 )
                             },
@@ -12665,6 +12799,7 @@ impl Render for AppWindow {
                         )
                     })
                     .child({
+                        let files_tab_body = self.files_tab_body(window, cx);
                         let t = Instant::now();
                         let el = MainPanelHost.render(
                             &self.models,
@@ -12689,6 +12824,10 @@ impl Render for AppWindow {
                             &self.timeline_list_state,
                             self.timeline_unseen_count,
                             !self.timeline_near_bottom && !self.models.timeline.rows.is_empty(),
+                            self.conversation_tab(),
+                            files_tab_body,
+                            self.layout_focus.focused(window),
+                            &self.layout_focus,
                             cx,
                         );
                         let e = t.elapsed();

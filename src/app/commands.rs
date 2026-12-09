@@ -65,6 +65,15 @@ actions!(
         FocusComposer,
         MessageBarNext,
         MessageBarPrevious,
+        // Slackbase: the Slack-style layout's controls by keyboard (Tab and
+        // Shift-Tab between them, Return or Space to press, Up and Down in
+        // the Recent menu, Escape to close it or leave).
+        LayoutNext,
+        LayoutPrevious,
+        LayoutActivate,
+        LayoutUp,
+        LayoutDown,
+        LayoutEscape,
         EditLastMessage,
         CancelEdit,
         ToggleSplashScreen,

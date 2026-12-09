@@ -17,7 +17,10 @@ use crate::{
         PREVIEWS_SIDEBAR_WIDTH_PX,
         avatar::Avatar,
         chevron_right_icon, icon_asset, is_dark_theme,
-        popup_menu::{PopupMenuEntry, popup_menu},
+        layout_controls::{
+            LAYOUT_CONTROL_CONTEXT, LayoutControl, LayoutFocus, keep_focus_on_click,
+        },
+        popup_menu::{PopupMenuEntry, popup_menu, popup_menu_highlighted},
         sidebar_card_shadow, subtle_surface, success_soft, text_primary, text_secondary, tint,
         tooltip::shortcut_label,
         truncated_line::{Segment, TruncatedLine},
@@ -64,25 +67,12 @@ const COMPACT_ROW_HEIGHT_PX: f32 = 36.;
 const CHANNEL_ROW_HEIGHT_PX: f32 = 30.;
 const LEAD_GAP_PX: f32 = 8.;
 pub(super) const SIDEBAR_PADDING_PX: f32 = 8.;
-/// The narrowest sidebars whose toolbar fits full-size buttons beside the
-/// window controls, without and with the update button.
-const ROOMY_TOOLBAR_PX: f32 = 260.;
-const ROOMY_TOOLBAR_WITH_UPDATE_PX: f32 = 288.;
-const TOOLBAR_BUTTON_PX: f32 = 28.;
-const TOOLBAR_ICON_PX: f32 = 16.;
+/// Slackbase: the compose button's pencil on a square (Phosphor's
+/// "note pencil").
+pub const COMPOSE_ICON: &str = "assets/icons/note-pencil.svg";
 const FIRST_SECTION_GAP_PX: f32 = 8.;
 const SECTION_HEADER_PX: f32 = 24.;
 const HEADER_ICON_PX: f32 = 12.;
-const VIEW_OPTIONS_MIN_WIDTH_PX: f32 = 200.;
-/// The "Show unread only" button takes one more compact button's width, so it
-/// shows only where the toolbar's left edge stays as clear of the window
-/// buttons as it is at `VIEW_OPTIONS_MIN_WIDTH_PX` without it.
-const UNREAD_BUTTON_MIN_WIDTH_PX: f32 = VIEW_OPTIONS_MIN_WIDTH_PX + COMPACT_TOOLBAR_BUTTON_PX;
-/// The update button, when showing, takes one more, so the same clearance
-/// needs that much more width.
-const UNREAD_BUTTON_MIN_WIDTH_WITH_UPDATE_PX: f32 =
-    UNREAD_BUTTON_MIN_WIDTH_PX + COMPACT_TOOLBAR_BUTTON_PX;
-const COMPACT_TOOLBAR_BUTTON_PX: f32 = 24.;
 const SCROLLBAR_GUTTER_PX: f32 = 8.;
 const SCROLLBAR_PX: f32 = 8.;
 /// The scrollbar sits this far in from the sidebar's right edge, straddling the
@@ -400,18 +390,6 @@ impl CompactRow<'_> {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ToolbarAction {
-    Back,
-    Forward,
-    /// Turns "Show unread only" to this value.
-    UnreadOnly(bool),
-    Order,
-    Search,
-    NewChat,
-    Updates,
-}
-
 /// Element and hover id of the Threads row.
 pub const THREADS_ROW_ID: &str = "sidebar-threads";
 
@@ -428,109 +406,21 @@ pub struct ThreadsRowState {
     pub failed: bool,
 }
 
-/// What the toolbar above the list reflects about the window: whether history
-/// can go back or forward, whether a utility page (Search) is showing, and
-/// which sidebar menu is open; and what the Threads row shows.
+/// What the list's head reflects about the window: which sidebar menu is
+/// open, which of its controls the keyboard is on, and the item highlighted
+/// in its Recent menu; and what the Threads row shows. (Back, Forward,
+/// Search and the update button moved to the window's top bar.)
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SidebarChrome {
-    pub update_available: bool,
     pub reduced_motion: bool,
-    pub can_go_back: bool,
-    pub can_go_forward: bool,
-    pub search_open: bool,
     pub menu: Option<SidebarMenu>,
     pub threads: ThreadsRowState,
+    pub focused: Option<LayoutControl>,
+    pub menu_highlighted: Option<usize>,
 }
 
-struct ToolbarButton {
-    id: &'static str,
-    tooltip: String,
-    shortcut: Option<String>,
-    icon: &'static str,
-    action: ToolbarAction,
-    /// The page it opens is showing.
-    on: bool,
-    enabled: bool,
-}
-
-impl ToolbarButton {
-    fn render<H: SidebarHost>(self, width: f32, height: f32, cx: &mut Context<H>) -> AnyElement {
-        let Self {
-            id,
-            tooltip,
-            shortcut,
-            icon,
-            action,
-            on,
-            enabled,
-        } = self;
-        // Slackbase: a lit button is ember on a soft ember fill while the window
-        // is key; behind other windows it fades to grey, like native toolbar
-        // items.
-        let ember = crate::views::window_is_active();
-        let on_fill: Hsla = if ember {
-            rgb(crate::views::accent_soft()).into()
-        } else {
-            tint(text_primary(), 0.06)
-        };
-        let icon_color = match (enabled, on) {
-            (false, _) => tint(text_secondary(), 0.45),
-            (true, true) if ember => rgb(crate::views::link()).into(),
-            (true, true) => rgb(text_primary()).into(),
-            (true, false) => rgb(crate::views::list_secondary_ink()).into(),
-        };
-        div()
-            .id(id)
-            .w(px(width))
-            .h(px(height))
-            .flex_shrink_0()
-            .rounded(px(6.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .when(on, |button| button.bg(on_fill))
-            .when(enabled && !on, |button| {
-                button
-                    .cursor_pointer()
-                    .hover(|style| style.bg(tint(text_primary(), 0.07)))
-            })
-            .when(enabled && on, |button| button.cursor_pointer())
-            .map(|button| match shortcut {
-                Some(shortcut) => button.tooltip(SidebarTooltip::with_shortcut(tooltip, shortcut)),
-                None => button.tooltip(SidebarTooltip::single_line(tooltip)),
-            })
-            .when(enabled, |button| {
-                button.on_click(cx.listener(move |this, _, window, cx| {
-                    this.sidebar_hide_hover_tooltip(cx);
-                    match action {
-                        ToolbarAction::Back => this.sidebar_navigate_history(false, window, cx),
-                        ToolbarAction::Forward => this.sidebar_navigate_history(true, window, cx),
-                        ToolbarAction::UnreadOnly(unread_only) => {
-                            this.sidebar_set_unread_only(unread_only, cx)
-                        }
-                        ToolbarAction::Order => {
-                            this.sidebar_toggle_menu(SidebarMenu::Order, window, cx)
-                        }
-                        ToolbarAction::Search => this.sidebar_toggle_quick_switcher(window, cx),
-                        ToolbarAction::NewChat => this.sidebar_open_new_chat(window, cx),
-                        ToolbarAction::Updates => this.sidebar_show_updates(window, cx),
-                    }
-                }))
-            })
-            .child(
-                svg()
-                    .path(if on {
-                        crate::views::selected_icon(icon)
-                    } else {
-                        icon
-                    })
-                    .size(px(TOOLBAR_ICON_PX))
-                    .flex_shrink_0()
-                    .text_color(icon_color),
-            )
-            .into_any_element()
-    }
-}
+/// The Recent menu's choices, in order; keyboard highlights index into it.
+pub const LIST_VIEW_MENU_LEN: usize = 3;
 
 #[derive(Default)]
 pub struct Sidebar;
@@ -729,6 +619,7 @@ impl Sidebar {
         hovered_row: Option<&str>,
         handles: &SidebarHandles,
         chrome: SidebarChrome,
+        layout_focus: &LayoutFocus,
         cx: &mut Context<H>,
     ) -> AnyElement {
         let look = RowLook::new(sidebar.style, sidebar.width_px);
@@ -750,11 +641,11 @@ impl Sidebar {
             // whole window, see-through to the desktop where it may be.
             .overflow_hidden()
             .text_color(rgb(text_primary()))
-            .child(Self::render_title_bar_row(
-                sidebar.width_px,
+            .child(Self::render_list_head(
                 sidebar.mode,
                 sidebar.unread_only,
                 chrome,
+                layout_focus,
                 cx,
             ))
             // G3 (E1): Threads sits at the top of the list, above "Recent",
@@ -981,150 +872,143 @@ impl Sidebar {
             .into_any_element()
     }
 
-    fn render_title_bar_row<H: SidebarHost>(
-        width_px: f32,
+    /// Slackbase (Slack-style layout): the list's head. "Recent" (or
+    /// "Teams") opens the menu that sorts, groups and shows unread only; the
+    /// compose button (⌘N) starts a new message. Both take Tab focus.
+    fn render_list_head<H: SidebarHost>(
         mode: SidebarMode,
         unread_only: bool,
         chrome: SidebarChrome,
+        layout_focus: &LayoutFocus,
         cx: &mut Context<H>,
     ) -> AnyElement {
-        let roomy_px = if chrome.update_available {
-            ROOMY_TOOLBAR_WITH_UPDATE_PX
-        } else {
-            ROOMY_TOOLBAR_PX
+        let menu_open = chrome.menu == Some(SidebarMenu::Order);
+        let label = match mode {
+            SidebarMode::Recent => "Recent",
+            SidebarMode::Grouped => "Teams",
         };
-        let compact = width_px < roomy_px;
-        let order_open = chrome.menu == Some(SidebarMenu::Order);
-        let button_size = if compact {
-            COMPACT_TOOLBAR_BUTTON_PX
+        // Lit while its menu is open, and while Show Unread Only is on, so the
+        // filter is never on unnoticed (the old bubble's job).
+        let lit = menu_open || unread_only;
+        let ember = crate::views::window_is_active();
+        let lit_fill: Hsla = if ember {
+            rgb(crate::views::accent_soft()).into()
         } else {
-            TOOLBAR_BUTTON_PX
+            tint(text_primary(), 0.06)
         };
-        let history = [
-            ToolbarButton {
-                id: "sidebar-back",
-                tooltip: "Back".to_string(),
-                shortcut: Some(shortcut_label("⌘[")),
-                icon: "assets/icons/chevron-left.svg",
-                action: ToolbarAction::Back,
-                on: false,
-                enabled: chrome.can_go_back,
-            },
-            ToolbarButton {
-                id: "sidebar-forward",
-                tooltip: "Forward".to_string(),
-                shortcut: Some(shortcut_label("⌘]")),
-                icon: "assets/icons/chevron-right.svg",
-                action: ToolbarAction::Forward,
-                on: false,
-                enabled: chrome.can_go_forward,
-            },
-        ];
-        let view = view_buttons(width_px, chrome.update_available, unread_only, order_open);
-        let unread = view.unread.map(|on| {
-            ToolbarButton {
-                id: "sidebar-unread-only",
-                tooltip: crate::app::bootstrap::SHOW_UNREAD_ONLY_ITEM.to_string(),
-                shortcut: Some(shortcut_label("⌥⌘3")),
-                icon: "assets/icons/message-dot.svg",
-                action: ToolbarAction::UnreadOnly(!on),
-                on,
-                enabled: true,
-            }
-            .render(button_size, button_size, cx)
-        });
-        let order = view.order.map(|on| {
-            let button = ToolbarButton {
-                id: "sidebar-view-options",
-                tooltip: "Sort, group, or show unread only".to_string(),
-                shortcut: None,
-                icon: "assets/icons/arrow-down-up.svg",
-                action: ToolbarAction::Order,
-                on,
-                enabled: true,
-            }
-            .render(button_size, button_size, cx);
-            if order_open {
+        let label_color = if lit && ember {
+            crate::views::link()
+        } else {
+            text_primary()
+        };
+        let view_focused = chrome.focused == Some(LayoutControl::ListView);
+        let compose_focused = chrome.focused == Some(LayoutControl::Compose);
+        let tooltip = if unread_only {
+            "Sort, group, or show unread only (showing unread only)"
+        } else {
+            "Sort, group, or show unread only"
+        };
+        let view_button = div()
+            .id("sidebar-list-view")
+            .track_focus(layout_focus.handle(LayoutControl::ListView))
+            .key_context(LAYOUT_CONTROL_CONTEXT)
+            .map(keep_focus_on_click)
+            .h(px(30.))
+            .px(px(ROW_INSET_PX))
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .rounded(px(7.))
+            .cursor_pointer()
+            .when(lit, |button| button.bg(lit_fill))
+            .when(!lit, |button| {
+                button.hover(|style| style.bg(tint(text_primary(), 0.07)))
+            })
+            .when(view_focused, |button| {
+                button.shadow(vec![crate::views::focus_ring()])
+            })
+            .when(!menu_open, |button| {
+                button.tooltip(SidebarTooltip::single_line(tooltip.to_string()))
+            })
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.sidebar_hide_hover_tooltip(cx);
+                this.sidebar_toggle_menu(SidebarMenu::Order, window, cx);
+            }))
+            .child(
+                div()
+                    .text_size(typography::font_px(16.))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(rgb(label_color))
+                    .child(label),
+            )
+            .child(icon_asset(
+                "assets/icons/chevron-down.svg",
+                14.,
+                if lit && ember {
+                    crate::views::link()
+                } else {
+                    text_secondary()
+                },
+            ));
+        let compose_button = div()
+            .id("sidebar-compose")
+            .track_focus(layout_focus.handle(LayoutControl::Compose))
+            .key_context(LAYOUT_CONTROL_CONTEXT)
+            .map(keep_focus_on_click)
+            .w(px(32.))
+            .h(px(30.))
+            .flex_shrink_0()
+            .rounded(px(8.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(crate::views::content_surface())
+            .border_1()
+            .border_color(rgb(crate::views::field_border()))
+            .cursor_pointer()
+            .hover(|style| style.bg(rgb(crate::views::sidebar_hover_bg())))
+            .when(compose_focused, |button| {
+                button.shadow(vec![crate::views::focus_ring()])
+            })
+            .tooltip(SidebarTooltip::with_shortcut(
+                "New message".to_string(),
+                shortcut_label("⌘N"),
+            ))
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.sidebar_hide_hover_tooltip(cx);
+                this.sidebar_open_new_chat(window, cx);
+            }))
+            .child(icon_asset(COMPOSE_ICON, 16., text_primary()));
+        div()
+            .flex_shrink_0()
+            .pt(px(2.))
+            .pb(px(2.))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(6.))
+            .child(
                 div()
                     .relative()
-                    .child(button)
-                    .child(Self::order_menu(mode, unread_only, cx))
-                    .into_any_element()
-            } else {
-                button
-            }
-        });
-        let mut tools = vec![
-            ToolbarButton {
-                id: "sidebar-search-trigger",
-                tooltip: "Jump to conversation".to_string(),
-                shortcut: Some(shortcut_label("⌘K")),
-                icon: "assets/icons/search.svg",
-                action: ToolbarAction::Search,
-                on: chrome.search_open,
-                enabled: true,
-            },
-            ToolbarButton {
-                id: "sidebar-new-chat-trigger",
-                tooltip: "New message".to_string(),
-                shortcut: Some(shortcut_label("⌘N")),
-                icon: "assets/icons/plus.svg",
-                action: ToolbarAction::NewChat,
-                on: false,
-                enabled: true,
-            },
-        ];
-        if chrome.update_available {
-            tools.push(ToolbarButton {
-                id: "sidebar-update",
-                tooltip: "Software update available".into(),
-                shortcut: None,
-                icon: "assets/icons/arrow-down-circle.svg",
-                action: ToolbarAction::Updates,
-                on: true,
-                enabled: true,
-            });
-        }
-        let group = |buttons: Vec<AnyElement>| {
-            div()
-                .flex()
-                .items_center()
-                .gap(px(if compact { 0. } else { 2. }))
-                .children(buttons)
-        };
-        div()
-            .when(cfg!(target_os = "macos"), |row| row.h(px(44.)))
-            .flex_shrink_0()
-            .flex()
-            .items_end()
-            // On macOS the window buttons sit to the left; elsewhere history leads the row.
-            .when(cfg!(target_os = "macos"), |row| row.justify_end())
-            .when(!cfg!(target_os = "macos"), |row| row.justify_between())
-            .gap(px(if compact { 4. } else { 8. }))
-            // Back and forward are a narrower pair, like Finder's toolbar.
-            .child(group(
-                history
-                    .into_iter()
-                    .map(|button| button.render(button_size - 4., button_size, cx))
-                    .collect(),
-            ))
-            .child(group(
-                unread
-                    .into_iter()
-                    .chain(order)
-                    .chain(
-                        tools
-                            .into_iter()
-                            .map(|button| button.render(button_size, button_size, cx)),
-                    )
-                    .collect(),
-            ))
+                    .min_w(px(0.))
+                    .child(view_button)
+                    .when(menu_open, |head| {
+                        head.child(Self::order_menu(
+                            mode,
+                            unread_only,
+                            chrome.menu_highlighted,
+                            cx,
+                        ))
+                    }),
+            )
+            .child(compose_button)
             .into_any_element()
     }
 
     fn order_menu<H: SidebarHost>(
         mode: SidebarMode,
         unread_only: bool,
+        highlighted: Option<usize>,
         cx: &mut Context<H>,
     ) -> AnyElement {
         let mut entries = [
@@ -1158,12 +1042,13 @@ impl Sidebar {
         );
         deferred(
             anchored()
-                .anchor(Anchor::TopRight)
+                .anchor(Anchor::TopLeft)
                 .offset(point(px(0.), px(4.)))
-                .child(popup_menu(
+                .child(popup_menu_highlighted(
                     "sidebar-order-menu",
-                    200.,
+                    220.,
                     entries,
+                    highlighted,
                     cx.listener(|this, _, _, cx| this.sidebar_close_menu(true, cx)),
                 )),
         )
@@ -1551,118 +1436,15 @@ fn hsla_to_rgb(color: Hsla) -> u32 {
     (channel(rgba.r) << 16) | (channel(rgba.g) << 8) | channel(rgba.b)
 }
 
-/// The list's view buttons the toolbar shows: `Some(pressed)` for each one
-/// shown, `None` for one hidden at this width.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct ViewButtons {
-    /// "Show unread only", lit while it is on.
-    unread: Option<bool>,
-    /// Sort/Group, pressed while its menu is open.
-    order: Option<bool>,
-}
-
-/// Both view buttons hide in a narrow sidebar; the unread button gives way
-/// first. Whenever "Show unread only" is on and its own button is hidden, the
-/// Sort/Group button shows pressed instead, so the filter is never on unnoticed
-/// while either button is visible.
-fn view_buttons(
-    width_px: f32,
-    update_available: bool,
-    unread_only: bool,
-    order_open: bool,
-) -> ViewButtons {
-    if width_px < VIEW_OPTIONS_MIN_WIDTH_PX {
-        return ViewButtons {
-            unread: None,
-            order: None,
-        };
-    }
-    let unread_min_px = if update_available {
-        UNREAD_BUTTON_MIN_WIDTH_WITH_UPDATE_PX
-    } else {
-        UNREAD_BUTTON_MIN_WIDTH_PX
-    };
-    let unread_shown = width_px >= unread_min_px;
-    ViewButtons {
-        unread: unread_shown.then_some(unread_only),
-        order: Some(order_open || (unread_only && !unread_shown)),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn the_unread_button_is_lit_exactly_while_unread_only_is_on() {
-        for width in [224., 236., 260., 280., 360.] {
-            for order_open in [false, true] {
-                assert_eq!(
-                    view_buttons(width, false, false, order_open),
-                    ViewButtons {
-                        unread: Some(false),
-                        order: Some(order_open),
-                    },
-                    "off at {width}"
-                );
-                assert_eq!(
-                    view_buttons(width, false, true, order_open),
-                    ViewButtons {
-                        unread: Some(true),
-                        order: Some(order_open),
-                    },
-                    "on at {width}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn the_unread_button_shows_at_both_row_styles_default_widths() {
-        use crate::models::settings_model::SidebarStyle;
-        for style in [SidebarStyle::Compact, SidebarStyle::Previews] {
-            let width = crate::views::sidebar_width_for_style(style);
-            assert!(view_buttons(width, false, false, false).unread.is_some());
-        }
-        // With an update waiting, the Previews width still has room ...
-        let previews = crate::views::sidebar_width_for_style(SidebarStyle::Previews);
-        assert!(view_buttons(previews, true, false, false).unread.is_some());
-        // ... but the Compact width does not, so the Sort/Group button carries
-        // the sign until the update is installed.
-        let compact = crate::views::sidebar_width_for_style(SidebarStyle::Compact);
-        assert_eq!(
-            view_buttons(compact, true, true, false),
-            ViewButtons {
-                unread: None,
-                order: Some(true),
-            }
-        );
-    }
-
-    #[test]
-    fn the_unread_button_gives_way_in_a_narrow_sidebar() {
-        // Without the update button: shown from 224 px.
-        assert!(view_buttons(224., false, true, false).unread.is_some());
-        let narrow = view_buttons(223., false, true, false);
-        assert_eq!(narrow.unread, None);
-        // Hidden, so the Sort/Group button carries the sign instead.
-        assert_eq!(narrow.order, Some(true));
-        assert_eq!(view_buttons(223., false, false, false).order, Some(false));
-        assert_eq!(view_buttons(200., false, true, false).order, Some(true));
-        // With the update button: shown from 248 px.
-        assert!(view_buttons(248., true, true, false).unread.is_some());
-        assert_eq!(view_buttons(247., true, true, false).unread, None);
-        assert_eq!(view_buttons(247., true, true, false).order, Some(true));
-        // Below 200 px neither shows; the View menu and ⌥⌘3 remain.
-        for update in [false, true] {
-            assert_eq!(
-                view_buttons(199., update, true, false),
-                ViewButtons {
-                    unread: None,
-                    order: None,
-                }
-            );
-        }
+    fn the_compose_icon_is_bundled() {
+        use crate::app::assets::KbuiAssets;
+        use gpui_kit::AssetSource;
+        assert!(matches!(KbuiAssets.load(COMPOSE_ICON), Ok(Some(_))));
     }
 
     #[test]

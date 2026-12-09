@@ -118,7 +118,7 @@ pub struct TimelineModel {
     /// them even when its own read of the thread fails or comes back short.
     pub kept_out_messages: Vec<MessageRecord>,
     /// Slackbase: the floating bar button the keyboard is on, on the
-    /// highlighted message (index into [`MessageBarButton::ALL`]).
+    /// highlighted message (index into [`MessageBarButton::for_message`]).
     pub bar_focus: Option<usize>,
     /// Slackbase: the bar's "More actions" menu, while it is open.
     pub message_menu: Option<MessageMenu>,
@@ -166,24 +166,46 @@ impl TimelineModel {
 }
 
 /// Slackbase: the buttons of the floating bar a hovered or keyboard-focused
-/// message shows, in order. "Save" waits for a saved-messages feature.
+/// message shows, in order: React, Reply in thread, More actions, as in the
+/// approved layout. Copy link lives in More actions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MessageBarButton {
     React,
     Reply,
-    Share,
+    /// Save for later, or remove from saved: a bookmark, filled when saved.
+    Save,
     More,
 }
 
 impl MessageBarButton {
-    pub const ALL: [MessageBarButton; 4] = [Self::React, Self::Reply, Self::Share, Self::More];
+    /// The bar, left to right; the keyboard steps through it in this order.
+    /// The bar's width, its keyboard order and its tooltips follow this list.
+    pub const ALL: [MessageBarButton; 4] = [Self::React, Self::Reply, Self::Save, Self::More];
+
+    /// The buttons a message's bar shows: Save only where the More menu
+    /// would offer "Save for later" or "Remove from saved".
+    pub fn for_message(facts: MessageMenuFacts) -> Vec<MessageBarButton> {
+        Self::ALL
+            .into_iter()
+            .filter(|button| *button != Self::Save || facts.can_save || facts.is_saved)
+            .collect()
+    }
 
     pub fn label(self) -> &'static str {
         match self {
             Self::React => "Add reaction",
             Self::Reply => "Reply in thread",
-            Self::Share => "Copy link to message",
+            Self::Save => "Save for later",
             Self::More => "More actions",
+        }
+    }
+
+    /// The tooltip and screen-reader name for this message: the bookmark
+    /// says "Remove from saved" on a saved one.
+    pub fn label_for(self, facts: MessageMenuFacts) -> &'static str {
+        match self {
+            Self::Save if facts.is_saved => "Remove from saved",
+            other => other.label(),
         }
     }
 }
@@ -191,6 +213,8 @@ impl MessageBarButton {
 /// Slackbase: what the "More actions" menu offers on a message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MessageMenuItem {
+    /// Moved here from the bar in the Slack-style layout.
+    CopyLink,
     CopyText,
     /// Slackbase: keep a reference to this message on this Mac, under Saved.
     Save,
@@ -234,11 +258,12 @@ pub struct MessageMenuFacts {
 }
 
 impl MessageMenuItem {
-    /// Copy text always; "Remove from saved" on a saved message, "Save for
-    /// later" where saving is offered; Pin or Unpin only where Keybase allows
-    /// the person to pin; Edit and Delete on your own message.
+    /// Copy link and Copy text always; "Remove from saved" on a saved
+    /// message, "Save for later" where saving is offered; Pin or Unpin only
+    /// where Keybase allows the person to pin; Edit and Delete on your own
+    /// message.
     pub fn for_message(facts: MessageMenuFacts) -> Vec<MessageMenuItem> {
-        let mut items = vec![Self::CopyText];
+        let mut items = vec![Self::CopyLink, Self::CopyText];
         if facts.is_saved {
             items.push(Self::Unsave);
         } else if facts.can_save {
@@ -262,6 +287,7 @@ impl MessageMenuItem {
 
     pub fn label(self) -> &'static str {
         match self {
+            Self::CopyLink => "Copy link to message",
             Self::CopyText => "Copy text",
             Self::Save => "Save for later",
             Self::Unsave => "Remove from saved",
@@ -516,20 +542,37 @@ mod message_bar_tests {
     use super::{MessageBarButton, MessageMenuFacts, MessageMenuItem, step_choice};
 
     #[test]
-    fn bar_is_react_reply_share_more_in_that_order() {
-        assert_eq!(
-            MessageBarButton::ALL,
-            [
-                MessageBarButton::React,
-                MessageBarButton::Reply,
-                MessageBarButton::Share,
-                MessageBarButton::More,
-            ]
-        );
+    fn bar_is_react_reply_save_more_in_that_order() {
+        use MessageBarButton::*;
+        assert_eq!(MessageBarButton::ALL, [React, Reply, Save, More]);
         // Every button names what it does for its tooltip and screen readers.
         for button in MessageBarButton::ALL {
             assert!(!button.label().is_empty());
         }
+        // The bookmark follows the More menu's rules: offered where saving
+        // is, "Remove from saved" on a saved message, absent otherwise.
+        let can_save = MessageMenuFacts {
+            can_save: true,
+            ..MessageMenuFacts::default()
+        };
+        assert_eq!(
+            MessageBarButton::for_message(can_save),
+            vec![React, Reply, Save, More]
+        );
+        assert_eq!(Save.label_for(can_save), "Save for later");
+        let saved = MessageMenuFacts {
+            is_saved: true,
+            ..MessageMenuFacts::default()
+        };
+        assert_eq!(
+            MessageBarButton::for_message(saved),
+            vec![React, Reply, Save, More]
+        );
+        assert_eq!(Save.label_for(saved), "Remove from saved");
+        assert_eq!(
+            MessageBarButton::for_message(MessageMenuFacts::default()),
+            vec![React, Reply, More]
+        );
     }
 
     #[test]
@@ -540,18 +583,20 @@ mod message_bar_tests {
             can_edit,
             ..MessageMenuFacts::default()
         };
+        // Copy link moved from the bar: always first.
         assert_eq!(
             MessageMenuItem::for_message(facts(false, false)),
-            vec![CopyText]
+            vec![CopyLink, CopyText]
         );
+        assert_eq!(CopyLink.label(), "Copy link to message");
         assert_eq!(
             MessageMenuItem::for_message(facts(true, true)),
-            vec![CopyText, Edit, Delete]
+            vec![CopyLink, CopyText, Edit, Delete]
         );
         // Your own message in the thread pane: edits happen in the main composer.
         assert_eq!(
             MessageMenuItem::for_message(facts(true, false)),
-            vec![CopyText, Delete]
+            vec![CopyLink, CopyText, Delete]
         );
     }
 
@@ -565,20 +610,20 @@ mod message_bar_tests {
         };
         assert_eq!(
             MessageMenuItem::for_message(facts(true, false)),
-            vec![CopyText, Pin]
+            vec![CopyLink, CopyText, Pin]
         );
         assert_eq!(
             MessageMenuItem::for_message(facts(true, true)),
-            vec![CopyText, Unpin]
+            vec![CopyLink, CopyText, Unpin]
         );
         // Refused by Keybase: neither choice is offered, pinned or not.
         assert_eq!(
             MessageMenuItem::for_message(facts(false, false)),
-            vec![CopyText]
+            vec![CopyLink, CopyText]
         );
         assert_eq!(
             MessageMenuItem::for_message(facts(false, true)),
-            vec![CopyText]
+            vec![CopyLink, CopyText]
         );
         assert_eq!(Pin.label(), "Pin to conversation");
         assert_eq!(Unpin.label(), "Unpin");
@@ -595,21 +640,21 @@ mod message_bar_tests {
         };
         assert_eq!(
             MessageMenuItem::for_message(facts(true, false)),
-            vec![CopyText, Save, Delete]
+            vec![CopyLink, CopyText, Save, Delete]
         );
         assert_eq!(
             MessageMenuItem::for_message(facts(true, true)),
-            vec![CopyText, Unsave, Delete]
+            vec![CopyLink, CopyText, Unsave, Delete]
         );
         // Not offered (a thread pane, an unsent message, no account yet), yet
         // a message saved already can still be removed.
         assert_eq!(
             MessageMenuItem::for_message(facts(false, false)),
-            vec![CopyText, Delete]
+            vec![CopyLink, CopyText, Delete]
         );
         assert_eq!(
             MessageMenuItem::for_message(facts(false, true)),
-            vec![CopyText, Unsave, Delete]
+            vec![CopyLink, CopyText, Unsave, Delete]
         );
         assert_eq!(Save.label(), "Save for later");
         assert_eq!(Unsave.label(), "Remove from saved");
@@ -657,6 +702,7 @@ mod message_bar_tests {
             Some(MenuConfirmation::Delete)
         );
         for item in [
+            CopyLink,
             CopyText,
             Unpin,
             Edit,

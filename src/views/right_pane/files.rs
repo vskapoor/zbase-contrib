@@ -105,9 +105,9 @@ fn filename(name: &str) -> String {
     )
 }
 
-pub(super) fn render_files_panel(
+/// The Media and Documents switch and the files under it.
+fn files_list(
     timeline: &TimelineModel,
-    conversation: &ConversationModel,
     width: f32,
     state: FilesPaneState,
     cx: &mut Context<AppWindow>,
@@ -241,6 +241,23 @@ pub(super) fn render_files_panel(
                 )
             },
         );
+    div()
+        .flex_1()
+        .min_h(px(0.))
+        .flex()
+        .flex_col()
+        .child(tabs)
+        .child(body)
+        .into_any_element()
+}
+
+pub(super) fn render_files_panel(
+    timeline: &TimelineModel,
+    conversation: &ConversationModel,
+    width: f32,
+    state: FilesPaneState,
+    cx: &mut Context<AppWindow>,
+) -> AnyElement {
     pane_with_header(
         pane_header(
             "Files",
@@ -248,15 +265,19 @@ pub(super) fn render_files_panel(
             "files-pane-close",
             cx,
         ),
-        div()
-            .flex_1()
-            .min_h(px(0.))
-            .flex()
-            .flex_col()
-            .child(tabs)
-            .child(body)
-            .into_any_element(),
+        files_list(timeline, width, state, cx),
     )
+}
+
+/// Slackbase (Slack-style layout): the same files list, as the
+/// conversation's Files tab, `width` wide.
+pub(crate) fn render_files_tab(
+    timeline: &TimelineModel,
+    width: f32,
+    state: FilesPaneState,
+    cx: &mut Context<AppWindow>,
+) -> AnyElement {
+    files_list(timeline, width, state, cx)
 }
 
 fn render_item(
