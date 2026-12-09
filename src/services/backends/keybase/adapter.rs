@@ -16945,6 +16945,23 @@ mod tests {
     }
 
     #[test]
+    fn keybase_role_numbers_map_to_who_may_pin() {
+        use crate::state::event::TeamRoleKind;
+        // Keybase: 0 none, 1 reader, 2 writer, 3 admin, 4 owner, 5 bot,
+        // 6 restricted bot. Its own app lets writers and above pin.
+        let may_pin =
+            |raw| super::team_role_kind_from_raw(raw).is_some_and(TeamRoleKind::can_pin_messages);
+        assert!(!may_pin(0));
+        assert!(!may_pin(1));
+        assert!(may_pin(2));
+        assert!(may_pin(3));
+        assert!(may_pin(4));
+        assert!(!may_pin(5));
+        assert!(!may_pin(6));
+        assert!(!may_pin(7));
+    }
+
+    #[test]
     fn a_pin_re_read_counts_only_once_it_shows_the_change() {
         use crate::domain::pins::{PinnedItem, PinnedTarget};
         let pinned = |id: &str| PinnedState {

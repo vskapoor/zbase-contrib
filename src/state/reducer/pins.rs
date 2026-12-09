@@ -12,10 +12,8 @@ pub(crate) const PIN_REFUSED: &str = "You can't pin messages in this conversatio
 pub(crate) const PIN_FAILED: &str = "Couldn't pin that message. Try again.";
 pub(crate) const UNPIN_FAILED: &str = "Couldn't unpin that message. Try again.";
 pub(crate) const NO_LONGER_PINNED: &str = "That message is no longer the pinned one.";
-pub(crate) const PINNED_BANNER_STALE: &str =
-    "Pinned. The banner is catching up and may take a moment.";
-pub(crate) const UNPINNED_BANNER_STALE: &str =
-    "Unpinned. The banner is catching up and may take a moment.";
+/// Neutral on purpose: the banner may differ because someone else pinned too.
+pub(crate) const BANNER_STALE: &str = "The pinned message banner may take a moment to update.";
 pub(crate) const ALREADY_PINNED: &str = "That message is already pinned.";
 
 /// Whether the current person may pin or unpin in this conversation.
@@ -85,19 +83,12 @@ pub(super) fn pin_message(
 
 /// The pin or unpin went through but the banner couldn't be re-read: say so,
 /// and reload the conversation, which reads the banner again.
+/// The same words after a pin or an unpin.
 pub(super) fn refresh_failed(
     state: &mut UiState,
     conversation_id: ConversationId,
-    unpinned: bool,
 ) -> ReducerOutput {
-    state.notifications.toasts.push(
-        if unpinned {
-            UNPINNED_BANNER_STALE
-        } else {
-            PINNED_BANNER_STALE
-        }
-        .to_string(),
-    );
+    state.notifications.toasts.push(BANNER_STALE.to_string());
     ReducerOutput {
         effects: vec![Effect::Backend(BackendCommand::LoadConversation {
             conversation_id,
@@ -267,10 +258,7 @@ mod tests {
         }
         assert_eq!(
             state.notifications.toasts,
-            vec![
-                PINNED_BANNER_STALE.to_string(),
-                UNPINNED_BANNER_STALE.to_string()
-            ]
+            vec![BANNER_STALE.to_string(), BANNER_STALE.to_string()]
         );
     }
 
