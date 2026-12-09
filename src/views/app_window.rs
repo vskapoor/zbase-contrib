@@ -11454,16 +11454,6 @@ impl AppWindow {
             self.close_composer_format_menu(cx);
             return;
         }
-        // Slackbase: Escape closes the bar's More menu, then lets go of the
-        // bar button the keyboard is on, after the composer's own popups.
-        if self.models.timeline.message_menu.is_some() {
-            self.close_message_menu(false, cx);
-            return;
-        }
-        if self.models.timeline.bar_focus.take().is_some() {
-            self.refresh(cx);
-            return;
-        }
         let had_overlay = self.models.overlay.new_chat_open
             || self.models.overlay.quick_switcher_open
             || self.models.overlay.command_palette_open
@@ -11473,6 +11463,19 @@ impl AppWindow {
             || self.models.overlay.profile_card_user_id.is_some()
             || self.keybase_inspector.open
             || self.splash_open;
+        // Slackbase: with nothing on top, Escape closes the bar's More menu,
+        // then lets go of the bar button the keyboard is on, before it closes
+        // the right pane or cancels an edit.
+        if !had_overlay {
+            if self.models.timeline.message_menu.is_some() {
+                self.close_message_menu(false, cx);
+                return;
+            }
+            if self.models.timeline.bar_focus.take().is_some() {
+                self.refresh(cx);
+                return;
+            }
+        }
         let is_editing = matches!(self.models.composer.mode, ComposerMode::Edit { .. });
         let should_close_right_pane = !had_overlay
             && !is_editing
@@ -11598,35 +11601,68 @@ impl AppWindow {
 
     /// Slackbase: a More menu whose message scrolled out of the conversation
     /// is closed; nothing else would, and it holds every other message's bar.
+    /// Also a menu in a thread pane that closed or moved to another thread, a
+    /// menu left behind when the conversation screen gave way to another, and
+    /// a keyboard bar whose message scrolled away (so Enter can't act on it).
     fn close_offscreen_message_menu(&mut self) {
-        let Some(menu) = self.models.timeline.message_menu.as_ref() else {
-            return;
-        };
-        if menu.is_thread {
-            return;
+        let on_conversation = matches!(
+            self.models.navigation.current,
+            Route::Channel { .. } | Route::DirectMessage { .. }
+        );
+        if let Some(menu) = self.models.timeline.message_menu.as_ref() {
+            let shown = if !on_conversation {
+                false
+            } else if menu.is_thread {
+                let thread = &self.models.thread_pane;
+                thread.open
+                    && (thread.root_message_id.as_ref() == Some(&menu.message_id)
+                        || thread
+                            .replies
+                            .iter()
+                            .any(|reply| reply.id == menu.message_id))
+            } else {
+                self.timeline_message_on_screen(&menu.message_id) != Some(false)
+            };
+            if !shown {
+                self.models.timeline.message_menu = None;
+                self.models.timeline.hovered_message_id = None;
+                self.models.timeline.bar_focus = None;
+            }
         }
+        if self.models.timeline.bar_focus.is_some() {
+            let on_screen = on_conversation
+                && self
+                    .models
+                    .timeline
+                    .highlighted_message_id
+                    .as_ref()
+                    .is_some_and(|id| self.timeline_message_on_screen(id) != Some(false));
+            if !on_screen {
+                self.models.timeline.bar_focus = None;
+            }
+        }
+    }
+
+    /// Whether a main-timeline message is in view; `None` before the first layout.
+    fn timeline_message_on_screen(&self, message_id: &MessageId) -> Option<bool> {
         let viewport = self.timeline_list_state.viewport_bounds();
         if viewport.size.height <= px(0.) {
-            // Not laid out yet.
-            return;
+            return None;
         }
-        let on_screen = self
-            .models
-            .timeline
-            .rows
-            .iter()
-            .position(|row| {
-                matches!(row, crate::models::timeline_model::TimelineRow::Message(row)
-                    if row.message.id == menu.message_id)
-            })
-            .and_then(|index| self.timeline_list_state.bounds_for_item(index))
-            .is_some_and(|bounds| {
-                bounds.bottom() > viewport.top() && bounds.top() < viewport.bottom()
-            });
-        if !on_screen {
-            self.models.timeline.message_menu = None;
-            self.models.timeline.hovered_message_id = None;
-        }
+        Some(
+            self.models
+                .timeline
+                .rows
+                .iter()
+                .position(|row| {
+                    matches!(row, crate::models::timeline_model::TimelineRow::Message(row)
+                        if &row.message.id == message_id)
+                })
+                .and_then(|index| self.timeline_list_state.bounds_for_item(index))
+                .is_some_and(|bounds| {
+                    bounds.bottom() > viewport.top() && bounds.top() < viewport.bottom()
+                }),
+        )
     }
 
     /// The keyboard is on the conversation's messages: the window's own focus,

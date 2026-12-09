@@ -59,7 +59,8 @@ impl HoverGeometry {
         // A narrow thread column lets the strip reach past its avatar gutter.
         let x = (row_right - RIGHT_INSET - toolbar.width).max(8.);
         let lowest = self.viewport.height - BOTTOM_INSET - toolbar.height;
-        if x + toolbar.width > row_right || lowest < TOP_INSET {
+        // A NaN size (no layout yet) would make the clamp below panic.
+        if x + toolbar.width > row_right || lowest.is_nan() || lowest < TOP_INSET {
             return None;
         }
         let y = if self.has_header {
@@ -83,6 +84,15 @@ mod tests {
             viewport: size(1440., 920.),
             has_header: true,
         }
+    }
+
+    #[test]
+    fn a_window_with_no_size_yet_shows_no_bar_instead_of_crashing() {
+        let message = HoverGeometry {
+            viewport: size(1440., f32::NAN),
+            ..geometry(200., 22.)
+        };
+        assert_eq!(message.local_placement(toolbar_size(4)), None);
     }
 
     #[test]
