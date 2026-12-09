@@ -126,6 +126,9 @@ pub struct TimelineModel {
     pub can_pin: bool,
     /// KB-S4: the conversation's pinned message, whether or not its banner was dismissed.
     pub pinned_message_id: Option<MessageId>,
+    /// KB-S4: Keybase's pin state for this conversation has been read, so
+    /// `pinned_message_id` being empty really means nothing is pinned.
+    pub pin_state_known: bool,
 }
 
 impl TimelineModel {
@@ -147,6 +150,7 @@ impl TimelineModel {
                 .pinned_message_id
                 .as_ref()
                 .is_some_and(|pinned| pinned != &message.id),
+            pin_state_known: self.pin_state_known,
         }
     }
 }
@@ -186,6 +190,8 @@ pub enum MessageMenuItem {
     Delete,
     /// Confirms pinning over the message pinned now.
     ReplacePin,
+    /// Confirms pinning while it is not yet known what is pinned now.
+    ConfirmPin,
     /// Confirms deleting the message for everyone.
     ConfirmDelete,
     /// Backs out of a confirmation.
@@ -204,6 +210,9 @@ pub struct MessageMenuFacts {
     pub is_pinned: bool,
     /// A different message is pinned now, so pinning this one replaces it.
     pub other_message_pinned: bool,
+    /// What is pinned now has been read from Keybase. `false` (also when
+    /// the message itself can't be found) makes Pin ask first.
+    pub pin_state_known: bool,
 }
 
 impl MessageMenuItem {
@@ -235,6 +244,7 @@ impl MessageMenuItem {
             Self::Edit => "Edit message",
             Self::Delete => "Delete message",
             Self::ReplacePin => "Replace pinned message",
+            Self::ConfirmPin => "Pin for everyone",
             Self::ConfirmDelete => "Delete for everyone",
             Self::Cancel => "Cancel",
         }
@@ -244,6 +254,9 @@ impl MessageMenuItem {
     pub fn confirmation(self, facts: MessageMenuFacts) -> Option<MenuConfirmation> {
         match self {
             Self::Pin if facts.other_message_pinned => Some(MenuConfirmation::ReplacePin),
+            // Not yet known whether something is pinned: ask, since pinning
+            // may replace it for everyone.
+            Self::Pin if !facts.pin_state_known => Some(MenuConfirmation::PinUnsure),
             Self::Delete => Some(MenuConfirmation::Delete),
             _ => None,
         }
@@ -255,6 +268,8 @@ impl MessageMenuItem {
 pub enum MenuConfirmation {
     /// KB-S4: pinning replaces the pinned message for everyone.
     ReplacePin,
+    /// KB-S4: what is pinned now isn't loaded yet; pinning may replace it.
+    PinUnsure,
     Delete,
 }
 
@@ -262,6 +277,9 @@ impl MenuConfirmation {
     pub fn question(self) -> &'static str {
         match self {
             Self::ReplacePin => "Replace the pinned message? Everyone here will see the new one.",
+            Self::PinUnsure => {
+                "Pin this message for everyone? It replaces any message pinned here now."
+            }
             Self::Delete => "Delete this message for everyone?",
         }
     }
@@ -278,6 +296,7 @@ impl MenuConfirmation {
     pub fn items(self) -> Vec<MessageMenuItem> {
         match self {
             Self::ReplacePin => vec![MessageMenuItem::ReplacePin, MessageMenuItem::Cancel],
+            Self::PinUnsure => vec![MessageMenuItem::ConfirmPin, MessageMenuItem::Cancel],
             Self::Delete => vec![MessageMenuItem::ConfirmDelete, MessageMenuItem::Cancel],
         }
     }
@@ -545,6 +564,7 @@ mod message_bar_tests {
         use MessageMenuItem::*;
         let nothing_pinned = MessageMenuFacts {
             can_pin: true,
+            pin_state_known: true,
             ..MessageMenuFacts::default()
         };
         let other_pinned = MessageMenuFacts {
@@ -557,11 +577,34 @@ mod message_bar_tests {
             Pin.confirmation(other_pinned),
             Some(MenuConfirmation::ReplacePin)
         );
+        // Pin state not read yet, or the message's facts not found (the
+        // defaults): pinning may replace something, so it asks.
+        let unknown = MessageMenuFacts {
+            pin_state_known: false,
+            ..nothing_pinned
+        };
+        assert_eq!(Pin.confirmation(unknown), Some(MenuConfirmation::PinUnsure));
+        assert_eq!(
+            Pin.confirmation(MessageMenuFacts::default()),
+            Some(MenuConfirmation::PinUnsure)
+        );
+        assert_eq!(
+            MenuConfirmation::PinUnsure.items(),
+            vec![ConfirmPin, Cancel]
+        );
         assert_eq!(
             Delete.confirmation(nothing_pinned),
             Some(MenuConfirmation::Delete)
         );
-        for item in [CopyText, Unpin, Edit, ReplacePin, ConfirmDelete, Cancel] {
+        for item in [
+            CopyText,
+            Unpin,
+            Edit,
+            ReplacePin,
+            ConfirmPin,
+            ConfirmDelete,
+            Cancel,
+        ] {
             assert_eq!(item.confirmation(other_pinned), None, "{item:?}");
         }
         assert_eq!(
@@ -577,7 +620,11 @@ mod message_bar_tests {
     #[test]
     fn the_keyboard_starts_a_question_on_cancel_so_enter_twice_is_harmless() {
         use super::MenuConfirmation;
-        for confirmation in [MenuConfirmation::Delete, MenuConfirmation::ReplacePin] {
+        for confirmation in [
+            MenuConfirmation::Delete,
+            MenuConfirmation::ReplacePin,
+            MenuConfirmation::PinUnsure,
+        ] {
             let start = confirmation.keyboard_start();
             assert_eq!(
                 confirmation.items()[start],

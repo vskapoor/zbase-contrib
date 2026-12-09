@@ -1705,10 +1705,9 @@ fn reduce_backend_event(state: &mut UiState, event: BackendEvent) -> ReducerOutp
                 .conversation_pins
                 .insert(conversation_id, pinned);
         }
-        BackendEvent::PinRefreshFailed {
-            conversation_id,
-            unpinned: _,
-        } => return pins::refresh_failed(state, conversation_id),
+        BackendEvent::PinRefreshFailed { conversation_id } => {
+            return pins::refresh_failed(state, conversation_id);
+        }
         BackendEvent::MessageReactionApplied {
             conversation_id,
             message_id,
