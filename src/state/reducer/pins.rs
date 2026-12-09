@@ -12,6 +12,11 @@ pub(crate) const PIN_REFUSED: &str = "You can't pin messages in this conversatio
 pub(crate) const PIN_FAILED: &str = "Couldn't pin that message. Try again.";
 pub(crate) const UNPIN_FAILED: &str = "Couldn't unpin that message. Try again.";
 pub(crate) const NO_LONGER_PINNED: &str = "That message is no longer the pinned one.";
+pub(crate) const PINNED_BANNER_STALE: &str =
+    "Pinned. The banner is catching up and may take a moment.";
+pub(crate) const UNPINNED_BANNER_STALE: &str =
+    "Unpinned. The banner is catching up and may take a moment.";
+pub(crate) const ALREADY_PINNED: &str = "That message is already pinned.";
 
 /// Whether the current person may pin or unpin in this conversation.
 pub fn can_pin_in(state: &UiState, conversation_id: &ConversationId) -> bool {
@@ -46,6 +51,16 @@ pub fn can_pin_in(state: &UiState, conversation_id: &ConversationId) -> bool {
     }
 }
 
+/// The conversation's pinned message, as last read from Keybase.
+fn pinned_now<'a>(state: &'a UiState, conversation_id: &ConversationId) -> Option<&'a MessageId> {
+    state
+        .backend
+        .conversation_pins
+        .get(conversation_id)
+        .and_then(|pinned| pinned.items.first())
+        .and_then(|item| item.message_id())
+}
+
 pub(super) fn pin_message(
     state: &mut UiState,
     conversation_id: ConversationId,
@@ -55,11 +70,37 @@ pub(super) fn pin_message(
         state.notifications.toasts.push(PIN_REFUSED.to_string());
         return ReducerOutput::default();
     }
+    if pinned_now(state, &conversation_id) == Some(&message_id) {
+        state.notifications.toasts.push(ALREADY_PINNED.to_string());
+        return ReducerOutput::default();
+    }
     ReducerOutput {
         effects: vec![Effect::Backend(BackendCommand::PinMessage {
             op_id: next_op_id(state, "pin"),
             conversation_id,
             message_id,
+        })],
+    }
+}
+
+/// The pin or unpin went through but the banner couldn't be re-read: say so,
+/// and reload the conversation, which reads the banner again.
+pub(super) fn refresh_failed(
+    state: &mut UiState,
+    conversation_id: ConversationId,
+    unpinned: bool,
+) -> ReducerOutput {
+    state.notifications.toasts.push(
+        if unpinned {
+            UNPINNED_BANNER_STALE
+        } else {
+            PINNED_BANNER_STALE
+        }
+        .to_string(),
+    );
+    ReducerOutput {
+        effects: vec![Effect::Backend(BackendCommand::LoadConversation {
+            conversation_id,
         })],
     }
 }
@@ -75,13 +116,7 @@ pub(super) fn unpin_message(
     }
     // Keybase unpins whatever is pinned now: refuse if that is no longer the
     // message the person chose.
-    let pinned_now = state
-        .backend
-        .conversation_pins
-        .get(&conversation_id)
-        .and_then(|pinned| pinned.items.first())
-        .and_then(|item| item.message_id());
-    if pinned_now != Some(&message_id) {
+    if pinned_now(state, &conversation_id) != Some(&message_id) {
         state
             .notifications
             .toasts
@@ -193,9 +228,50 @@ mod tests {
             state,
             AppEvent::Ui(UiAction::PinMessage {
                 conversation_id: ConversationId::new(conversation),
-                message_id: MessageId::new("42"),
+                // 42 is pinned in the fixture; this pins another message.
+                message_id: MessageId::new("43"),
             }),
         )
+    }
+
+    #[test]
+    fn pinning_the_message_already_pinned_sends_nothing_and_says_so() {
+        let mut state = state_with(Some(TeamRoleKind::Member));
+        let output = reduce(
+            &mut state,
+            AppEvent::Ui(UiAction::PinMessage {
+                conversation_id: ConversationId::new("team.general"),
+                message_id: MessageId::new("42"),
+            }),
+        );
+        assert!(output.effects.is_empty());
+        assert_eq!(state.notifications.toasts, vec![ALREADY_PINNED.to_string()]);
+    }
+
+    #[test]
+    fn a_stale_banner_after_a_pin_is_said_and_reloaded() {
+        let mut state = state_with(Some(TeamRoleKind::Member));
+        for unpinned in [false, true] {
+            let output = reduce(
+                &mut state,
+                AppEvent::Backend(BackendEvent::PinRefreshFailed {
+                    conversation_id: ConversationId::new("team.general"),
+                    unpinned,
+                }),
+            );
+            assert!(matches!(
+                output.effects.as_slice(),
+                [Effect::Backend(BackendCommand::LoadConversation { conversation_id })]
+                    if conversation_id.0 == "team.general"
+            ));
+        }
+        assert_eq!(
+            state.notifications.toasts,
+            vec![
+                PINNED_BANNER_STALE.to_string(),
+                UNPINNED_BANNER_STALE.to_string()
+            ]
+        );
     }
 
     fn unpin(state: &mut UiState, conversation: &str) -> ReducerOutput {
@@ -224,7 +300,7 @@ mod tests {
     fn sends_pin(output: &ReducerOutput) -> bool {
         matches!(
             output.effects.as_slice(),
-            [Effect::Backend(BackendCommand::PinMessage { message_id, .. })] if message_id.0 == "42"
+            [Effect::Backend(BackendCommand::PinMessage { message_id, .. })] if message_id.0 == "43"
         )
     }
 

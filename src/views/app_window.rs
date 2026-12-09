@@ -9532,11 +9532,17 @@ impl AppWindow {
 
     /// KB-S4: "Pin to conversation", only ever on the person's own choice.
     /// The reducer refuses it where Keybase would.
-    pub(crate) fn pin_message(&mut self, message_id: MessageId, cx: &mut Context<Self>) {
-        let Some(conversation_id) = self.app_store.snapshot().timeline.conversation_id.clone()
-        else {
+    pub(crate) fn pin_message(
+        &mut self,
+        conversation_id: ConversationId,
+        message_id: MessageId,
+        cx: &mut Context<Self>,
+    ) {
+        // The menu that asked was opened in this conversation; if the person
+        // has since moved on, the message number may mean another message.
+        if self.app_store.snapshot().timeline.conversation_id.as_ref() != Some(&conversation_id) {
             return;
-        };
+        }
         self.ensure_message_binding_for_active_conversation(&message_id);
         self.dispatch_ui_action(UiAction::PinMessage {
             conversation_id,
@@ -9546,11 +9552,15 @@ impl AppWindow {
     }
 
     /// KB-S4: "Unpin" on the pinned message, from the More menu or the banner.
-    pub(crate) fn unpin_message(&mut self, message_id: MessageId, cx: &mut Context<Self>) {
-        let Some(conversation_id) = self.app_store.snapshot().timeline.conversation_id.clone()
-        else {
+    pub(crate) fn unpin_message(
+        &mut self,
+        conversation_id: ConversationId,
+        message_id: MessageId,
+        cx: &mut Context<Self>,
+    ) {
+        if self.app_store.snapshot().timeline.conversation_id.as_ref() != Some(&conversation_id) {
             return;
-        };
+        }
         self.dispatch_ui_action(UiAction::UnpinMessage {
             conversation_id,
             message_id,
@@ -9569,7 +9579,11 @@ impl AppWindow {
         else {
             return;
         };
-        self.unpin_message(message_id, cx);
+        let Some(conversation_id) = self.app_store.snapshot().timeline.conversation_id.clone()
+        else {
+            return;
+        };
+        self.unpin_message(conversation_id, message_id, cx);
     }
 
     /// "Delete" on a message that failed to send: drop the local copy.
@@ -11748,10 +11762,12 @@ impl AppWindow {
                     // Opened by keyboard, the menu starts on its first item.
                     let by_keyboard = self.models.timeline.bar_focus.is_some();
                     self.models.timeline.message_menu = Some(MessageMenu {
+                        conversation_id: self.models.timeline.conversation_id.clone(),
                         message_id,
                         is_thread,
                         items: menu_items,
                         highlighted: by_keyboard.then_some(0),
+                        confirmation: None,
                     });
                 }
                 self.refresh(cx);
@@ -11780,15 +11796,70 @@ impl AppWindow {
         cx: &mut Context<Self>,
     ) {
         use crate::models::timeline_model::MessageMenuItem;
+        let menu = self.models.timeline.message_menu.clone();
+        let is_thread = menu.as_ref().is_some_and(|menu| menu.is_thread);
+        let conversation_id = menu
+            .as_ref()
+            .map(|menu| menu.conversation_id.clone())
+            .unwrap_or_else(|| self.models.timeline.conversation_id.clone());
+        // Re-checked now, not when the menu opened: the pin may have moved.
+        let facts = self.menu_facts_for(&message_id, is_thread);
+        if let Some(confirmation) = item.confirmation(facts)
+            && let Some(menu) = self.models.timeline.message_menu.as_mut()
+        {
+            let by_keyboard = menu.highlighted.is_some();
+            menu.items = confirmation.items();
+            menu.confirmation = Some(confirmation);
+            menu.highlighted = by_keyboard.then_some(0);
+            self.refresh(cx);
+            return;
+        }
         self.models.timeline.message_menu = None;
         self.clear_hovered_message_immediate(cx);
         match item {
             MessageMenuItem::CopyText => self.copy_message_text(message_id, cx),
-            MessageMenuItem::Pin => self.pin_message(message_id, cx),
-            MessageMenuItem::Unpin => self.unpin_message(message_id, cx),
+            MessageMenuItem::Pin | MessageMenuItem::ReplacePin => {
+                self.pin_message(conversation_id, message_id, cx)
+            }
+            MessageMenuItem::Unpin => self.unpin_message(conversation_id, message_id, cx),
             MessageMenuItem::Edit => self.edit_message(message_id, window, cx),
-            MessageMenuItem::Delete => self.delete_message(message_id, cx),
+            MessageMenuItem::Delete | MessageMenuItem::ConfirmDelete => {
+                self.delete_message(message_id, cx)
+            }
+            MessageMenuItem::Cancel => self.refresh(cx),
         }
+    }
+
+    /// What the More menu offers on a message, from the current state.
+    fn menu_facts_for(
+        &self,
+        message_id: &MessageId,
+        is_thread: bool,
+    ) -> crate::models::timeline_model::MessageMenuFacts {
+        let timeline = &self.models.timeline;
+        let in_timeline = timeline.rows.iter().find_map(|row| match row {
+            crate::models::timeline_model::TimelineRow::Message(row)
+                if &row.message.id == message_id =>
+            {
+                Some(&row.message)
+            }
+            _ => None,
+        });
+        let in_thread = || {
+            self.models
+                .thread_pane
+                .replies
+                .iter()
+                .find(|reply| &reply.id == message_id)
+        };
+        let message = if is_thread {
+            in_thread().or(in_timeline)
+        } else {
+            in_timeline.or_else(in_thread)
+        };
+        message
+            .map(|message| timeline.menu_facts(message, is_thread))
+            .unwrap_or_default()
     }
 
     /// Closes the bar's More menu; `dismissed` when a press outside it did.

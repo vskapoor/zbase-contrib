@@ -25,6 +25,8 @@ pub enum PopupMenuEntry {
         on_click: ClickHandler,
     },
     Separator,
+    /// A line of text that is not a choice, such as a confirmation question.
+    Heading(SharedString),
 }
 
 impl PopupMenuEntry {
@@ -73,7 +75,7 @@ pub fn popup_menu(
 }
 
 /// [`popup_menu`] with the item the keyboard is on filled as if hovered.
-/// `highlighted` counts items only, not separators.
+/// `highlighted` counts items only, not separators or headings.
 pub fn popup_menu_highlighted(
     id: &'static str,
     min_width: f32,
@@ -113,6 +115,15 @@ pub fn popup_menu_highlighted(
                     .my(px(5.))
                     .h(px(1.))
                     .bg(menu_border())
+                    .into_any_element(),
+                PopupMenuEntry::Heading(text) => div()
+                    .px(px(10.))
+                    .pt(px(3.))
+                    .pb(px(5.))
+                    .max_w(px(260.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(text_primary()))
+                    .child(text)
                     .into_any_element(),
                 PopupMenuEntry::Item {
                     label,

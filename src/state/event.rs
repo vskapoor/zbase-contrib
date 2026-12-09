@@ -311,6 +311,12 @@ pub enum BackendEvent {
         conversation_id: ConversationId,
         pinned: PinnedState,
     },
+    /// KB-S4: a pin or unpin went through, but re-reading the banner failed
+    /// twice, so the banner may be stale until the conversation reloads.
+    PinRefreshFailed {
+        conversation_id: ConversationId,
+        unpinned: bool,
+    },
     MessageReactionApplied {
         conversation_id: ConversationId,
         message_id: MessageId,
