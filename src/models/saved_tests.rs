@@ -156,6 +156,9 @@ fn ids_the_settings_file_cannot_hold_are_refused() {
         ("kb_conv:aa", "0"),
         ("kb_conv:aa", "-3"),
         ("kb_conv:aa", "1a"),
+        ("kb_conv:aa", "007"),
+        ("kb_conv:aa", "18446744073709551615"),
+        ("kb_conv:aa", "99999999999999999999"),
     ] {
         assert!(
             !is_savable(&conv(conversation), &msg(message)),

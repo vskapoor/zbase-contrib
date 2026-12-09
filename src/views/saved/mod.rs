@@ -26,6 +26,7 @@ pub const SAVED_ICON: &str = "assets/icons/bookmark.svg";
 pub const NO_SAVED_TITLE: &str = "No saved messages";
 pub const NO_SAVED_BODY: &str = "Choose Save for later from a message's More menu to keep it here.";
 pub const LOADING_ROW: &str = "Loading message…";
+pub const LOADING_SAVED: &str = "Loading saved messages…";
 pub const UNAVAILABLE_ROW: &str = "This message couldn't be loaded right now.";
 
 #[derive(Default)]
@@ -34,10 +35,25 @@ pub struct SavedView;
 impl SavedView {
     pub fn render(&self, models: &AppModels, cx: &mut Context<AppWindow>) -> AnyElement {
         let rows = &models.saved_rows;
-        let any_unavailable = rows
-            .iter()
-            .any(|row| row.state == SavedRowState::Unavailable);
-        let body: AnyElement = if rows.is_empty() {
+        // "Try again" also frees a row whose answer never came.
+        let any_unavailable = rows.iter().any(|row| {
+            matches!(
+                row.state,
+                SavedRowState::Unavailable | SavedRowState::Loading
+            )
+        });
+        let body: AnyElement = if models.app.current_user_id.is_none() {
+            // The account isn't known yet: its saves can't be read, which is
+            // not the same as having none.
+            div()
+                .py(px(32.))
+                .flex()
+                .justify_center()
+                .text_size(typography::label())
+                .text_color(rgb(text_secondary()))
+                .child(LOADING_SAVED)
+                .into_any_element()
+        } else if rows.is_empty() {
             empty_state(SAVED_ICON, NO_SAVED_TITLE, Some(NO_SAVED_BODY.to_string()))
                 .into_any_element()
         } else {
@@ -107,7 +123,8 @@ impl SavedView {
                 UNAVAILABLE_ROW,
             ),
         };
-        let open = matches!(row.state, SavedRowState::Loaded(_));
+        // An unavailable one still opens its conversation, where it may load.
+        let open = !matches!(row.state, SavedRowState::Loading);
         let remove = {
             let conversation_id = conversation_id.clone();
             let message_id = message_id.clone();

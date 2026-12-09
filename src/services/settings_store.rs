@@ -127,14 +127,14 @@ pub(crate) fn parse_settings(raw: &str) -> SettingsModel {
         // message id, when saved); a damaged entry is dropped, never shown.
         if let Some(account_id) = key.strip_prefix("saved.") {
             let mut saved = Vec::new();
+            let mut seen = std::collections::HashSet::new();
             for entry in value.split(',').map(str::trim) {
                 if let Some(message) =
                     crate::models::saved_messages::SavedMessage::from_setting(entry)
-                    && !saved
-                        .iter()
-                        .any(|known: &crate::models::saved_messages::SavedMessage| {
-                            known.is(&message.conversation_id, &message.message_id)
-                        })
+                    && seen.insert((
+                        message.conversation_id.0.clone(),
+                        message.message_id.0.clone(),
+                    ))
                 {
                     saved.push(message);
                 }

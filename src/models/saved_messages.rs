@@ -62,7 +62,9 @@ pub fn is_storable_id(id: &str) -> bool {
 
 /// Keybase message ids are positive numbers.
 pub fn is_message_number(id: &str) -> bool {
-    !id.is_empty() && id.len() <= 20 && id.chars().all(|ch| ch.is_ascii_digit()) && id != "0"
+    id.chars().all(|ch| ch.is_ascii_digit())
+        && !id.starts_with('0')
+        && id.parse::<u64>().is_ok_and(|n| n > 0 && n < u64::MAX)
 }
 
 /// Whether a message can be saved: one whose ids the settings file can hold.

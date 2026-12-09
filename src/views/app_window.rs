@@ -1772,11 +1772,10 @@ impl AppWindow {
                 conversation_id,
                 message_id,
             } = &event
+                && self.models.forget_saved(conversation_id, message_id)
             {
-                if self.models.forget_saved(conversation_id, message_id) {
-                    self.persist_settings();
-                    needs_refresh = true;
-                }
+                self.persist_settings();
+                needs_refresh = true;
             }
             if Self::is_threads_inbox_answer(&event) {
                 self.record_threads_inbox_answer(event);
@@ -2570,12 +2569,16 @@ impl AppWindow {
         self.models.saved_rows = rows;
     }
 
-    /// Slackbase: "Try again" on the Saved view reads unavailable messages again.
+    /// Slackbase: "Try again" on the Saved view reads unavailable messages
+    /// again, and any still waiting on an answer that never came.
     pub(crate) fn retry_saved_messages(&mut self, cx: &mut Context<Self>) {
         let saved = self.models.saved_messages().to_vec();
         for entry in saved {
             let key = (entry.conversation_id, entry.message_id);
-            if matches!(self.linked_messages.get(&key), Some(LinkedMessage::Missing)) {
+            if matches!(
+                self.linked_messages.get(&key),
+                Some(LinkedMessage::Missing | LinkedMessage::Loading)
+            ) {
                 self.linked_messages.remove(&key);
             }
         }

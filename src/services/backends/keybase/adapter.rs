@@ -6286,7 +6286,7 @@ fn run_load_linked_message(
     // is then unreadable now, not gone.
     let page = message_id.0.parse::<u64>().ok().and_then(|id| {
         // The query returns messages strictly older than the pivot.
-        let pivot = MessageId::new((id + 1).to_string());
+        let pivot = MessageId::new(id.checked_add(1)?.to_string());
         let runtime = Builder::new_current_thread().enable_all().build().ok()?;
         let conversation_id = conversation_id.clone();
         runtime
@@ -6305,16 +6305,7 @@ fn run_load_linked_message(
             })
             .ok()
     });
-    let answered = page.is_some();
-    let message = page
-        .and_then(|page| {
-            page.messages
-                .into_iter()
-                .find(|message| message.id == message_id)
-        })
-        .and_then(linked_message_unless_deleted);
-    // Keybase answered without it, or with it deleted: it is gone.
-    let gone = answered && message.is_none();
+    let (message, gone) = linked_message_answer(page, &message_id);
     let _ = sender.send(BackendEvent::LinkedMessageLoaded {
         conversation_id,
         message_id,
@@ -6325,6 +6316,64 @@ fn run_load_linked_message(
 
 fn linked_message_unless_deleted(message: MessageRecord) -> Option<MessageRecord> {
     (!matches!(message.event, Some(ChatEvent::MessageDeleted { .. }))).then_some(message)
+}
+
+/// The message a single-message read found, and whether it is gone. Gone
+/// only when Keybase returned the message itself as deleted. No answer, an
+/// empty or partial page (offline, still fetching, can't decrypt), or another
+/// message in its place all mean "can't be read now", never gone, so nothing
+/// that relies on "gone" (Saved dropping a message) acts on a doubtful answer.
+fn linked_message_answer(
+    page: Option<ThreadPage>,
+    message_id: &MessageId,
+) -> (Option<MessageRecord>, bool) {
+    let Some(found) = page.and_then(|page| {
+        page.messages
+            .into_iter()
+            .find(|message| &message.id == message_id)
+    }) else {
+        return (None, false);
+    };
+    match linked_message_unless_deleted(found) {
+        Some(message) => (Some(message), false),
+        None => (None, true),
+    }
+}
+
+#[cfg(test)]
+mod linked_message_answer_tests {
+    use super::*;
+
+    fn page(messages: Vec<MessageRecord>) -> Option<ThreadPage> {
+        Some(ThreadPage {
+            messages,
+            ..ThreadPage::default()
+        })
+    }
+
+    #[test]
+    fn only_a_deletion_from_keybase_counts_as_gone() {
+        let id = MessageId::new("12");
+        let message = crate::domain::thread_view::test_message("kb_conv:aa", "12", "maya");
+        let (found, gone) = linked_message_answer(page(vec![message.clone()]), &id);
+        assert_eq!(found.map(|found| found.id), Some(id.clone()));
+        assert!(!gone);
+
+        let mut deleted = message.clone();
+        deleted.event = Some(ChatEvent::MessageDeleted {
+            target_message_id: Some(id.clone()),
+        });
+        assert!(linked_message_answer(page(vec![deleted]), &id).1);
+
+        // No answer, an empty page (offline, still fetching, can't decrypt)
+        // or an older message in its place: can't be read now, not gone.
+        let older = crate::domain::thread_view::test_message("kb_conv:aa", "11", "maya");
+        for answer in [None, page(Vec::new()), page(vec![older])] {
+            let (found, gone) = linked_message_answer(answer, &id);
+            assert!(found.is_none());
+            assert!(!gone);
+        }
+    }
 }
 
 fn run_reply_ancestor_backfill(
