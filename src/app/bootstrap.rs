@@ -116,6 +116,9 @@ fn app_menus() -> Vec<Menu> {
                 MenuItem::separator(),
                 MenuItem::action(SHOW_UNREAD_ONLY_ITEM, commands::ToggleSidebarUnreadOnly),
                 MenuItem::separator(),
+                // KB-S2: ⌥⌘S.
+                MenuItem::action(STAR_CONVERSATION_ITEM, commands::ToggleStarConversation),
+                MenuItem::separator(),
                 // KB-S6: the menu shows their keys, ⌥⇧↓ and ⌥⇧↑.
                 MenuItem::action(NEXT_UNREAD_ITEM, commands::JumpToNextUnread),
                 MenuItem::action(PREVIOUS_UNREAD_ITEM, commands::JumpToPreviousUnread),
@@ -128,5 +131,6 @@ pub const VIEW_MENU: &str = "View";
 pub const SORT_BY_RECENT_ITEM: &str = "Sort by Recent";
 pub const GROUP_BY_TEAM_ITEM: &str = "Group by Team";
 pub const SHOW_UNREAD_ONLY_ITEM: &str = "Show Unread Only";
+pub const STAR_CONVERSATION_ITEM: &str = "Star or Unstar Conversation";
 pub const NEXT_UNREAD_ITEM: &str = "Next Unread Conversation";
 pub const PREVIOUS_UNREAD_ITEM: &str = "Previous Unread Conversation";

@@ -21,12 +21,13 @@ use gpui_kit::{
 };
 
 /// Two text lines of 18 and 16px, 1px apart, centered beside the 32px lead.
-pub(super) const PREVIEW_ROW_HEIGHT_PX: f32 = 54.;
-pub(super) const PREVIEW_AVATAR_PX: f32 = 32.;
-const TITLE_TEXT_PX: f32 = 13.;
-const TITLE_LINE_PX: f32 = 18.;
-const PREVIEW_TEXT_PX: f32 = 12.;
-const PREVIEW_LINE_PX: f32 = 16.;
+// Slackbase: one step larger, like the compact rows.
+pub(super) const PREVIEW_ROW_HEIGHT_PX: f32 = 60.;
+pub(super) const PREVIEW_AVATAR_PX: f32 = 36.;
+const TITLE_TEXT_PX: f32 = 14.;
+const TITLE_LINE_PX: f32 = 19.;
+const PREVIEW_TEXT_PX: f32 = 13.;
+const PREVIEW_LINE_PX: f32 = 17.;
 const TIME_TEXT_PX: f32 = 11.;
 
 pub(super) struct PreviewRow<'a> {

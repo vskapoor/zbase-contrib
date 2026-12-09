@@ -1,5 +1,6 @@
 mod blink;
 mod scrolling;
+pub(crate) mod text_replacement;
 
 use gpui_kit::{
     App, Bounds, ClipboardEntry, ClipboardItem, Context, CursorStyle, Element, ElementId,
@@ -234,6 +235,7 @@ pub struct TextField {
     last_undo_edit_kind: Option<UndoEditKind>,
     pending_height_edit_at: Option<Instant>,
     blink: blink::CaretBlink,
+    replacement_lookup: text_replacement::ReplacementLookup,
 }
 
 impl TextField {
@@ -332,7 +334,65 @@ impl TextField {
             last_undo_edit_kind: None,
             pending_height_edit_at: None,
             blink: blink::CaretBlink::default(),
+            replacement_lookup: text_replacement::default_lookup(),
         }
+    }
+
+    /// Stands in for the Mac's Text Replacements list in tests.
+    #[cfg(test)]
+    pub(crate) fn set_replacement_lookup(
+        &mut self,
+        lookup: fn(&str) -> Option<text_replacement::TextReplacement>,
+    ) {
+        self.replacement_lookup = lookup;
+    }
+
+    /// After a typed space, return or punctuation mark finishes a word, swaps
+    /// that word for its Text Replacement, as Mac text views do. Undo brings
+    /// back the word as typed.
+    fn apply_text_replacement(&mut self, typed: &str, typed_end: usize) {
+        if text_replacement::finishes_word(typed) {
+            self.replace_word_ending_at(typed_end - typed.len(), typed_end);
+        }
+    }
+
+    /// Return that sends or confirms types no line break, so it finishes the
+    /// word before the caret here, as Return does in Mac text views. Call it
+    /// before reading the text to send.
+    pub fn finish_word_at_caret(&mut self, cx: &mut Context<Self>) {
+        if self.marked_range.is_some() || !self.selected_range.is_empty() {
+            return;
+        }
+        let caret = self.selected_range.end;
+        if self.replace_word_ending_at(caret, caret) {
+            self.mark_content_edited();
+            self.clear_layout_cache();
+            cx.notify();
+        }
+    }
+
+    /// Swaps the word ending at `word_end` for its Text Replacement, keeping
+    /// the caret (at `caret`, at or after `word_end`) after the same text.
+    fn replace_word_ending_at(&mut self, word_end: usize, caret: usize) -> bool {
+        let Some((range, text)) =
+            text_replacement::replacement_before(&self.content, word_end, self.replacement_lookup)
+        else {
+            return false;
+        };
+        let text = if self.is_multiline() {
+            text
+        } else {
+            text.replace('\n', " ")
+        };
+        // Its own undo step, which nothing typed later joins: undo returns
+        // to the word as typed.
+        self.push_undo_snapshot(UndoEditKind::Replace, false);
+        self.last_undo_edit_kind = None;
+        let cursor = caret - range.len() + text.len();
+        self.replace_content_range(range, &text);
+        self.selected_range = cursor..cursor;
+        self.selection_reversed = false;
+        true
     }
 
     pub fn text(&self) -> String {
@@ -919,7 +979,7 @@ impl TextField {
         cx.notify();
     }
 
-    fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
+    fn paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
         let Some(item) = cx.read_from_clipboard() else {
             return;
         };
@@ -929,7 +989,7 @@ impl TextField {
             } else {
                 text.replace('\n', " ")
             };
-            self.replace_text_in_range(None, &normalized, window, cx);
+            self.replace_text(None, &normalized, false, cx);
             return;
         }
         for entry in item.entries() {
@@ -1271,48 +1331,7 @@ impl EntityInputHandler for TextField {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let profile_enabled = text_field_profile_enabled();
-        let started_at = profile_enabled.then(Instant::now);
-        let replacement = if self.is_multiline() {
-            new_text.to_string()
-        } else {
-            new_text.replace('\n', " ")
-        };
-        let range = range_utf16
-            .as_ref()
-            .map(|range_utf16| self.range_from_utf16(range_utf16))
-            .or(self.marked_range.clone())
-            .unwrap_or(self.selected_range.clone());
-
-        let replaced_len = range.end.saturating_sub(range.start);
-        let inserted_len = replacement.len();
-        self.push_undo_snapshot(
-            undo_edit_kind(replaced_len, inserted_len),
-            self.marked_range.is_none() && inserted_len <= 1 && replaced_len <= 1,
-        );
-        self.replace_content_range(range.clone(), &replacement);
-        let cursor = range.start + replacement.len();
-        self.selected_range = cursor..cursor;
-        self.selection_reversed = false;
-        self.marked_range.take();
-        self.mark_content_edited();
-        self.clear_layout_cache();
-        cx.notify();
-        if let Some(started_at) = started_at {
-            let elapsed = started_at.elapsed();
-            if elapsed.as_millis() >= text_field_profile_min_ms() {
-                tracing::warn!(
-                    target: "zbase.input.perf",
-                    phase = "replace_text_in_range",
-                    elapsed_ms = elapsed.as_millis(),
-                    elapsed_us = elapsed.as_micros(),
-                    content_len = self.content.len(),
-                    replacement_len = replacement.len(),
-                    is_multiline = self.is_multiline(),
-                    "slow_text_field_path"
-                );
-            }
-        }
+        self.replace_text(range_utf16, new_text, true, cx);
     }
 
     fn replace_and_mark_text_in_range(
@@ -1382,6 +1401,68 @@ impl EntityInputHandler for TextField {
             .as_ref()?
             .closest_index_for_position(local_point);
         Some(self.offset_to_utf16(index))
+    }
+}
+
+impl TextField {
+    /// Replaces `range_utf16` (or the marked text, or the selection) with
+    /// `new_text`. `typed` is false for pastes, which never trigger Text
+    /// Replacements.
+    fn replace_text(
+        &mut self,
+        range_utf16: Option<Range<usize>>,
+        new_text: &str,
+        typed: bool,
+        cx: &mut Context<Self>,
+    ) {
+        // Text committed from an input method's composition is not typing a
+        // word boundary, so it never triggers a replacement.
+        let typed = typed && self.marked_range.is_none() && range_utf16.is_none();
+        let profile_enabled = text_field_profile_enabled();
+        let started_at = profile_enabled.then(Instant::now);
+        let replacement = if self.is_multiline() {
+            new_text.to_string()
+        } else {
+            new_text.replace('\n', " ")
+        };
+        let range = range_utf16
+            .as_ref()
+            .map(|range_utf16| self.range_from_utf16(range_utf16))
+            .or(self.marked_range.clone())
+            .unwrap_or(self.selected_range.clone());
+
+        let replaced_len = range.end.saturating_sub(range.start);
+        let inserted_len = replacement.len();
+        self.push_undo_snapshot(
+            undo_edit_kind(replaced_len, inserted_len),
+            self.marked_range.is_none() && inserted_len <= 1 && replaced_len <= 1,
+        );
+        self.replace_content_range(range.clone(), &replacement);
+        let cursor = range.start + replacement.len();
+        self.selected_range = cursor..cursor;
+        self.selection_reversed = false;
+        self.marked_range.take();
+        if typed {
+            self.apply_text_replacement(&replacement, cursor);
+        }
+        self.mark_content_edited();
+        self.clear_layout_cache();
+        cx.notify();
+        if let Some(started_at) = started_at {
+            let elapsed = started_at.elapsed();
+            if elapsed.as_millis() >= text_field_profile_min_ms() {
+                tracing::warn!(
+                    target: "zbase.input.perf",
+                    phase = "replace_text_in_range",
+                    elapsed_ms = elapsed.as_millis(),
+                    elapsed_us = elapsed.as_micros(),
+                    content_len = self.content.len(),
+                    replacement_len = replacement.len(),
+                    is_multiline = self.is_multiline(),
+                    "slow_text_field_path"
+                );
+            }
+        }
     }
 }
 

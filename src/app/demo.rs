@@ -49,6 +49,10 @@ pub enum DemoScene {
     ChatGroupedUnreadOnlyTeams,
     /// Previews with live preview lines: someone typing, a draft, a failed send.
     ChatPreviewsLive,
+    /// KB-S2: #general (open), #design and the Alice DM starred, in Recent.
+    ChatStarred,
+    /// KB-S2: the same stars in Grouped mode.
+    ChatGroupedStarred,
     /// The menu under your name in the sidebar footer.
     IdentityMenu,
     /// The sidebar order pop-up on the list's label.
@@ -176,9 +180,11 @@ pub enum DemoScene {
 }
 
 impl DemoScene {
-    pub const ALL: [Self; 88] = [
+    pub const ALL: [Self; 90] = [
         Self::Chat,
         Self::ChatGrouped,
+        Self::ChatStarred,
+        Self::ChatGroupedStarred,
         Self::TeamDetails,
         Self::ChatPreviews,
         Self::ChatPreviewsGrouped,
@@ -281,6 +287,8 @@ impl DemoScene {
             Self::ChatGroupedUnreadOnlyEmpty => "chat-grouped-unread-only-empty",
             Self::ChatGroupedUnreadOnlyTeams => "chat-grouped-unread-only-teams",
             Self::ChatPreviewsLive => "chat-previews-live",
+            Self::ChatStarred => "chat-starred",
+            Self::ChatGroupedStarred => "chat-grouped-starred",
             Self::IdentityMenu => "identity-menu",
             Self::OrderMenu => "order-menu",
             Self::ChatStates => "chat-states",

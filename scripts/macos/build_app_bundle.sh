@@ -55,6 +55,7 @@ chmod +x "${MACOS_DIR}/zbase"
 cp "${ICON_PATH}" "${RESOURCES_DIR}/AppIcon.icns"
 mkdir -p "${RESOURCES_DIR}/Licenses"
 cp "${ROOT_DIR}/assets/emoji/LICENSE.keybase" "${RESOURCES_DIR}/Licenses/Keybase.txt"
+cp "${ROOT_DIR}/assets/icons/LICENSE.phosphor" "${RESOURCES_DIR}/Licenses/Phosphor.txt"
 
 cat > "${PLIST_PATH}" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>

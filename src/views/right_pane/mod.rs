@@ -176,6 +176,7 @@ impl RightPaneHost {
             .h_full()
             .flex()
             // A floating rounded panel, like the conversation beside it.
+            .relative()
             .rounded(px(crate::views::PANEL_RADIUS_PX))
             .shadow(crate::views::panel_shadow())
             .overflow_hidden()
@@ -224,6 +225,10 @@ impl RightPaneHost {
                     .text_color(rgb(text_primary()))
                     .overflow_hidden()
                     .child(content),
+            )
+            .when(
+                crate::views::focused_panel() == crate::views::FocusedPanel::RightPane,
+                |pane| pane.child(crate::views::focused_panel_strip()),
             )
             .into_any_element()
     }

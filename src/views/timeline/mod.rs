@@ -3845,14 +3845,19 @@ fn new_messages_divider(label: &str, compact: bool) -> AnyElement {
         .flex()
         .items_center()
         .gap_2()
-        // The label carries the signal; the rule only marks the boundary.
-        .child(hairline(new_messages()).bg(tint(new_messages(), 0.4)))
+        // Slackbase: a solid ember rule ending in an ember pill, so where the
+        // unread messages begin is seen at a glance.
+        .child(hairline(new_messages()).bg(rgb(new_messages())))
         .child(
             div()
                 .flex_shrink_0()
+                .px(px(8.))
+                .py(px(1.))
+                .rounded_full()
+                .bg(rgb(crate::views::accent_strong()))
                 .text_size(typography::font_px(11.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(new_messages()))
+                .font_weight(FontWeight::BOLD)
+                .text_color(rgb(0xffffff))
                 .child(label.to_string()),
         )
         .into_any_element()

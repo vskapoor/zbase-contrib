@@ -431,7 +431,16 @@ fn jump_button(message_id: MessageId, index: usize, cx: &mut Context<AppWindow>)
             cx.stop_propagation();
             this.show_file_in_conversation(message_id.clone(), cx);
         }))
-        .child("↗")
+        .group("file-jump")
+        .child(
+            gpui_kit::svg()
+                .path("assets/icons/arrow-up-right.svg")
+                .size(px(14.))
+                .text_color(rgb(views::text_secondary()))
+                .group_hover("file-jump", |style| {
+                    style.text_color(rgb(views::text_primary()))
+                }),
+        )
         .into_any_element()
 }
 

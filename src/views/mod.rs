@@ -131,7 +131,7 @@ const LIGHT_PALETTE: Palette = Palette {
     sidebar_hover_bg: 0xe7e5ea,
     field_bg: 0xf6f6f8,
     field_border: 0xdcdce1,
-    new_messages: 0xd1242f,
+    new_messages: 0xc2410c,
     success: 0x37bd99,
     success_soft: 0xe8faf6,
     warning: 0x75574e,
@@ -177,7 +177,7 @@ const DARK_PALETTE: Palette = Palette {
     sidebar_hover_bg: 0x2c2b31,
     field_bg: 0x26262a,
     field_border: 0x3a3a40,
-    new_messages: 0xff6b6b,
+    new_messages: 0xfb923c,
     success: 0x37bd99,
     success_soft: 0x1f3a33,
     warning: 0xffb800,
@@ -332,6 +332,55 @@ pub fn accent_soft() -> u32 {
 /// Accent dark enough to carry white text (>= 4.5:1): selected rows, badges, send.
 pub fn accent_strong() -> u32 {
     palette().accent_strong
+}
+
+/// The strong accent pressed or hovered: darker in both themes, so white on it
+/// reads at 4.5:1 or better.
+pub fn accent_pressed() -> u32 {
+    0x9a3412
+}
+
+/// The accent strip along the top of the panel that holds keyboard focus.
+pub const FOCUSED_PANEL_STRIP_PX: f32 = 2.;
+
+/// Which floating panel of the main window holds keyboard focus.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FocusedPanel {
+    None,
+    Conversation,
+    RightPane,
+}
+
+static FOCUSED_PANEL: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Set by the main window as it renders, before its panels draw.
+pub fn set_focused_panel(panel: FocusedPanel) {
+    let value = match panel {
+        FocusedPanel::None => 0,
+        FocusedPanel::Conversation => 1,
+        FocusedPanel::RightPane => 2,
+    };
+    FOCUSED_PANEL.store(value, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn focused_panel() -> FocusedPanel {
+    match FOCUSED_PANEL.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => FocusedPanel::Conversation,
+        2 => FocusedPanel::RightPane,
+        _ => FocusedPanel::None,
+    }
+}
+
+/// The accent strip drawn along the top of the focused panel (Slackbase's
+/// bolder accent). The panel clips it to its rounded corners.
+pub fn focused_panel_strip() -> Div {
+    div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .right_0()
+        .h(px(FOCUSED_PANEL_STRIP_PX))
+        .bg(rgb(accent()))
 }
 
 /// Selected sidebar row: accent while the window is key, neutral grey behind
@@ -1165,6 +1214,23 @@ pub(crate) fn icon_asset(path: &'static str, size: f32, color: u32) -> AnyElemen
         .into_any_element()
 }
 
+/// The filled twin of an icon, for a selected or active state; the icon itself
+/// when it has none. Icons are Phosphor Regular; twins are Phosphor Fill.
+pub(crate) fn selected_icon(path: &'static str) -> &'static str {
+    match path {
+        "assets/icons/search.svg" => "assets/icons/search-fill.svg",
+        "assets/icons/members.svg" => "assets/icons/members-fill.svg",
+        "assets/icons/files.svg" => "assets/icons/files-fill.svg",
+        "assets/icons/info.svg" => "assets/icons/info-fill.svg",
+        "assets/icons/catch-up.svg" => "assets/icons/catch-up-fill.svg",
+        "assets/icons/message-dot.svg" => "assets/icons/message-dot-fill.svg",
+        "assets/icons/arrow-down-up.svg" => "assets/icons/arrow-down-up-fill.svg",
+        "assets/icons/arrow-down-circle.svg" => "assets/icons/arrow-down-circle-fill.svg",
+        "assets/icons/thread.svg" => "assets/icons/thread-fill.svg",
+        other => other,
+    }
+}
+
 pub fn dm_icon(color: u32) -> AnyElement {
     icon_asset("assets/icons/dm.svg", 18., color)
 }
@@ -1907,6 +1973,52 @@ mod upload_label_tests {
 }
 
 #[cfg(test)]
+mod icon_set_tests {
+    use super::selected_icon;
+    use crate::app::assets::KbuiAssets;
+    use gpui_kit::AssetSource;
+
+    const TWINNED: [&str; 9] = [
+        "assets/icons/search.svg",
+        "assets/icons/members.svg",
+        "assets/icons/files.svg",
+        "assets/icons/info.svg",
+        "assets/icons/catch-up.svg",
+        "assets/icons/message-dot.svg",
+        "assets/icons/arrow-down-up.svg",
+        "assets/icons/arrow-down-circle.svg",
+        "assets/icons/thread.svg",
+    ];
+
+    fn bundled(path: &str) -> bool {
+        matches!(KbuiAssets.load(path), Ok(Some(_)))
+    }
+
+    #[test]
+    fn every_selected_twin_is_bundled_and_distinct() {
+        for icon in TWINNED {
+            let twin = selected_icon(icon);
+            assert_ne!(twin, icon, "{icon} has no filled twin");
+            assert!(bundled(icon), "{icon} is not bundled");
+            assert!(bundled(twin), "{twin} is not bundled");
+        }
+    }
+
+    #[test]
+    fn icons_without_a_twin_stay_as_they_are() {
+        assert_eq!(
+            selected_icon("assets/icons/plus.svg"),
+            "assets/icons/plus.svg"
+        );
+    }
+
+    #[test]
+    fn the_icon_licence_ships_with_the_icons() {
+        assert!(bundled("assets/icons/LICENSE.phosphor"));
+    }
+}
+
+#[cfg(test)]
 mod highlight_color_tests {
     use super::*;
     use crate::domain::{affinity::Affinity, ids::UserId};
@@ -2080,6 +2192,40 @@ mod highlight_color_tests {
                     contrast(sidebar_selected_bg(), sidebar_bg()) >= 3.0,
                     "{theme:?}: selected row too close to the list"
                 );
+            });
+        }
+    }
+
+    /// Slackbase's bolder accent keeps AA in both themes: white on the send
+    /// button (and its hover), the unread pills and the "New messages" pill;
+    /// an open pane's ember icon on its soft fill; the "New messages" rule and
+    /// the focused panel's strip against the panel (3:1, not text).
+    #[test]
+    fn the_bolder_accent_keeps_aa_in_both_themes() {
+        for theme in [ThemeVariant::Light, ThemeVariant::Dark] {
+            with_theme(theme, || {
+                for fill in [accent_strong(), accent_pressed(), attention_bg()] {
+                    assert!(
+                        contrast(0xffffff, fill) >= 4.5,
+                        "{theme:?}: white on {fill:06x}"
+                    );
+                }
+                assert!(
+                    contrast(link(), accent_soft()) >= 4.5,
+                    "{theme:?}: ember icon on its soft fill"
+                );
+                for surface in [main_bg(), panel_bg(), sidebar_bg()] {
+                    assert!(
+                        contrast(link(), surface) >= 4.5,
+                        "{theme:?}: ember icon on {surface:06x}"
+                    );
+                }
+                for line in [new_messages(), accent()] {
+                    assert!(
+                        contrast(line, main_bg()) >= 3.0,
+                        "{theme:?}: {line:06x} on the panel"
+                    );
+                }
             });
         }
     }

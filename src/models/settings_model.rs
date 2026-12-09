@@ -27,7 +27,7 @@ pub enum Density {
     Compact,
 }
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::catch_up::settings::CatchUpSettings;
 use crate::domain::{channel_details::ConversationNotificationSettings, user::NameStyle};
@@ -57,6 +57,10 @@ pub struct SettingsModel {
     pub sidebar_modes: HashMap<String, SidebarMode>,
     pub sidebar_section_order: HashMap<String, Vec<String>>,
     pub sidebar_collapsed_sections: HashMap<String, HashSet<String>>,
+    /// KB-S2: starred conversations, by account (the sidebar mode's key), as
+    /// sidebar route keys ("channel:<id>", "dm:<id>"). Kept only in this
+    /// Mac's settings file; never sent to Keybase or anywhere else.
+    pub starred_conversations: HashMap<String, BTreeSet<String>>,
     /// The share of Grouped mode's list the conversations take, once dragged;
     /// `None` sizes them automatically.
     pub sidebar_conversations_share: Option<f32>,
@@ -86,6 +90,7 @@ impl Default for SettingsModel {
             sidebar_modes: HashMap::new(),
             sidebar_section_order: HashMap::new(),
             sidebar_collapsed_sections: HashMap::new(),
+            starred_conversations: HashMap::new(),
             sidebar_conversations_share: None,
             dismissed_pinned_items: HashMap::new(),
             quick_switcher_affinity: HashMap::new(),
