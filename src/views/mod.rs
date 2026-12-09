@@ -682,11 +682,31 @@ pub fn right_pane_surface() -> Hsla {
     rgb(main_bg()).into()
 }
 
-/// How much of the list's tint covers the blurred desktop behind a see-through
-/// main window. Chosen so every sidebar text color keeps 4.5:1 over a pure
-/// black or pure white desktop, hovered rows included (tested below).
-pub const SIDEBAR_TINT_OPACITY_LIGHT: f32 = 0.90;
-pub const SIDEBAR_TINT_OPACITY_DARK: f32 = 0.90;
+/// How much of the list's tint covers macOS's sidebar material behind a
+/// see-through main window. Slackbase (owner, 8 December 2026): every list word
+/// is in full ink while see-through, so the tint only has to keep full ink at
+/// 4.5:1, and the selected row and the focus ring at 3:1, over a pure black or
+/// pure white desktop, hovered rows included, ignoring the material's own fill
+/// (tested below). Light is held by the selected row and the ring over black.
+pub const SIDEBAR_TINT_OPACITY_LIGHT: f32 = 0.82;
+pub const SIDEBAR_TINT_OPACITY_DARK: f32 = 0.75;
+
+/// The color of the list's quieter words (section labels, read rows, previews,
+/// captions, chevrons): full ink while the list is see-through, so every word
+/// keeps 4.5:1 whatever shows through; the usual secondary gray when solid.
+pub fn list_secondary_ink() -> u32 {
+    list_secondary_ink_for(main_window_translucent())
+}
+
+/// `list_secondary_ink` for a given see-through state (the state is
+/// process-wide, so tests pass it in rather than set it).
+pub fn list_secondary_ink_for(translucent: bool) -> u32 {
+    if translucent {
+        text_primary()
+    } else {
+        text_secondary()
+    }
+}
 
 static MAIN_WINDOW_TRANSLUCENT: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
@@ -731,25 +751,42 @@ pub fn sidebar_surface_solid() -> Hsla {
     rgb(sidebar_bg()).into()
 }
 
-/// Gap around the floating conversation and right-hand panels.
-pub const PANEL_GAP_PX: f32 = 8.;
+/// Gap around the floating conversation and right-hand panels. Slackbase
+/// (owner, 8 December 2026): stronger floating panels, 12 pt apart.
+pub const PANEL_GAP_PX: f32 = 12.;
 /// Corner radius of the floating panels.
-pub const PANEL_RADIUS_PX: f32 = 12.;
+pub const PANEL_RADIUS_PX: f32 = 14.;
 
-/// The soft shadow under a floating panel, with a hairline edge so the panel
-/// stays distinct where the shadow is faint.
+/// The shadow under a floating panel: a deep, soft drop shadow so the panel
+/// lifts off the list, a tight contact shadow under its edge, and a hairline
+/// edge so the panel stays distinct where the shadow is faint.
 pub fn panel_shadow() -> Vec<BoxShadow> {
-    let (shadow, edge) = if is_dark_theme() {
-        (tint(0x000000, 0.32), tint(0xffffff, 0.07))
+    let (shadow, contact, edge) = if is_dark_theme() {
+        (
+            tint(0x000000, 0.50),
+            tint(0x000000, 0.30),
+            tint(0xffffff, 0.07),
+        )
     } else {
-        (tint(0x000000, 0.10), tint(0x000000, 0.10))
+        (
+            tint(0x000000, 0.18),
+            tint(0x000000, 0.08),
+            tint(0x000000, 0.10),
+        )
     };
     vec![
         BoxShadow {
             inset: false,
             color: shadow,
-            offset: point(px(0.), px(6.)),
-            blur_radius: px(24.),
+            offset: point(px(0.), px(10.)),
+            blur_radius: px(36.),
+            spread_radius: px(0.),
+        },
+        BoxShadow {
+            inset: false,
+            color: contact,
+            offset: point(px(0.), px(1.)),
+            blur_radius: px(3.),
             spread_radius: px(0.),
         },
         BoxShadow {
@@ -2139,19 +2176,25 @@ mod highlight_color_tests {
         channel(16, top.r) | channel(8, top.g) | channel(0, top.b)
     }
 
-    /// Native Mac look: the list is see-through to a blurred desktop that can
-    /// be anything. Its text must read at 4.5:1 over the two extremes, black
-    /// and white, at rest and on a hovered row (findings 1 and 7 of the look
-    /// review), and so must the attention badges and the selected row.
+    /// Native Mac look: the list is see-through to a desktop that can be
+    /// anything. Its words, all in full ink while see-through, must read at
+    /// 4.5:1 over the two extremes, black and white, at rest and on a hovered
+    /// row (findings 1 and 7 of the look review), and so must the attention
+    /// badges and the selected row. Checked over every gray desktop with the
+    /// sidebar material left out; colored desktops are not covered.
     #[test]
     fn see_through_list_text_meets_aa_over_any_desktop_in_both_themes() {
         for theme in [ThemeVariant::Light, ThemeVariant::Dark] {
             with_theme(theme, || {
-                for desktop in [0x000000, 0xffffff] {
+                assert_eq!(list_secondary_ink_for(true), text_primary());
+                assert_eq!(list_secondary_ink_for(false), text_secondary());
+                // Every gray from black to white, not just the two ends: the
+                // selected row is a mid-tone, so its 3:1 is lowest in between.
+                for desktop in (0..=255u32).map(|g| g << 16 | g << 8 | g) {
                     let rest = composite(sidebar_tint(), desktop);
                     let hovered = composite(sidebar_hover_fill(), rest);
                     for background in [rest, hovered] {
-                        for foreground in [text_primary(), text_secondary()] {
+                        for foreground in [text_primary(), list_secondary_ink_for(true)] {
                             assert!(
                                 contrast(foreground, background) >= 4.5,
                                 "{theme:?} over {desktop:06x}: {foreground:06x} on {background:06x}"
@@ -2247,7 +2290,7 @@ mod highlight_color_tests {
                     sidebar_bg(),
                     field_bg(),
                 ];
-                for desktop in [0x000000, 0xffffff] {
+                for desktop in (0..=255u32).map(|g| g << 16 | g << 8 | g) {
                     surfaces.push(composite(sidebar_tint(), desktop));
                 }
                 for surface in surfaces {
@@ -2267,7 +2310,7 @@ mod highlight_color_tests {
         for theme in [ThemeVariant::Light, ThemeVariant::Dark] {
             with_theme(theme, || {
                 assert_eq!(sidebar_surface_solid().a, 1.0);
-                assert!(sidebar_tint().a < 1.0 && sidebar_tint().a >= 0.85);
+                assert!(sidebar_tint().a < 1.0 && sidebar_tint().a >= 0.7);
                 assert!(!main_window_translucent());
                 assert_eq!(sidebar_surface(), sidebar_surface_solid());
             });
