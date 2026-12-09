@@ -427,6 +427,9 @@ pub struct AppWindow {
     github_pr_last_poll: Option<Instant>,
     github_pr_attention_key: Option<(ConversationId, bool)>,
     linked_messages: HashMap<(ConversationId, MessageId), LinkedMessage>,
+    /// Slackbase: the Saved view was showing at the last refresh; on each
+    /// new visit its messages are read again (deletions and edits since).
+    saved_view_was_open: bool,
     last_mark_read_attempt: HashMap<String, (String, Instant)>,
     window_is_focused: bool,
     settings_window: Option<gpui_kit::AnyWindowHandle>,
@@ -1182,6 +1185,7 @@ impl AppWindow {
             github_pr_last_poll: None,
             github_pr_attention_key: None,
             linked_messages: HashMap::new(),
+            saved_view_was_open: false,
             last_mark_read_attempt: HashMap::new(),
             window_is_focused: false,
             settings_window: None,
@@ -2529,11 +2533,22 @@ impl AppWindow {
             .filter(|saved| saved.conversation_id == open)
             .map(|saved| saved.message_id.clone())
             .collect();
-        if !matches!(self.models.navigation.current, Route::Saved { .. }) {
+        let open_now = matches!(self.models.navigation.current, Route::Saved { .. });
+        let arriving = open_now && !self.saved_view_was_open;
+        self.saved_view_was_open = open_now;
+        if !open_now {
             self.models.saved_rows.clear();
             return;
         }
         let saved = self.models.saved_messages().to_vec();
+        if arriving {
+            // A new visit reads every saved message again: from this Mac's
+            // copy first, which knows about deletions and edits since.
+            for entry in &saved {
+                self.linked_messages
+                    .remove(&(entry.conversation_id.clone(), entry.message_id.clone()));
+            }
+        }
         // Asked for but not routable now (a conversation not in this
         // account's list, or bindings not loaded yet): unavailable until a
         // later pass routes it.
@@ -3912,15 +3927,13 @@ impl AppWindow {
                             );
                         }
                     }
-                    // One that can't be read now: shown as unavailable.
-                    let unreadable = (
-                        ConversationId::new(demo::DEMO_DESIGN_ID),
-                        MessageId::new("424242"),
+                    // One the demo can't read: shown as unavailable.
+                    self.models.set_saved(
+                        &ConversationId::new(demo::DEMO_DESIGN_ID),
+                        &MessageId::new("424242"),
+                        true,
+                        1_764_000_000_000,
                     );
-                    self.models
-                        .set_saved(&unreadable.0, &unreadable.1, true, 1_764_000_000_000);
-                    self.linked_messages
-                        .insert(unreadable, LinkedMessage::Missing);
                 }
                 self.open_saved_view(window, cx);
             }

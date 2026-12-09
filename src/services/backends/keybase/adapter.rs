@@ -917,13 +917,9 @@ impl ChatBackend for KeybaseBackend {
             } => {
                 let conversation_id = canonical_conversation_id_from_provider_ref(&conversation);
                 let message_id = MessageId::new(message_id);
-                if let Ok(Some(message)) = self
-                    .local_store
-                    .get_message_with_reactions(&conversation_id, &message_id)
-                    && !is_placeholder_message(&message)
+                if let Some((message, gone)) =
+                    local_linked_answer(&self.local_store, &conversation_id, &message_id)
                 {
-                    let message = linked_message_unless_deleted(message);
-                    let gone = message.is_none();
                     return Ok(vec![BackendEvent::LinkedMessageLoaded {
                         conversation_id,
                         message_id,
@@ -6305,7 +6301,15 @@ fn run_load_linked_message(
             })
             .ok()
     });
-    let (message, gone) = linked_message_answer(page, &message_id);
+    let message = page
+        .and_then(|page| {
+            page.messages
+                .into_iter()
+                .find(|message| message.id == message_id)
+        })
+        .and_then(linked_message_unless_deleted);
+    // A fetched answer never says "gone": see `local_linked_answer`.
+    let gone = false;
     let _ = sender.send(BackendEvent::LinkedMessageLoaded {
         conversation_id,
         message_id,
@@ -6318,61 +6322,73 @@ fn linked_message_unless_deleted(message: MessageRecord) -> Option<MessageRecord
     (!matches!(message.event, Some(ChatEvent::MessageDeleted { .. }))).then_some(message)
 }
 
-/// The message a single-message read found, and whether it is gone. Gone
-/// only when Keybase returned the message itself as deleted. No answer, an
-/// empty or partial page (offline, still fetching, can't decrypt), or another
-/// message in its place all mean "can't be read now", never gone, so nothing
-/// that relies on "gone" (Saved dropping a message) acts on a doubtful answer.
-fn linked_message_answer(
-    page: Option<ThreadPage>,
+/// What this Mac already knows about one message, before asking Keybase:
+/// `Some((None, true))` when this Mac recorded its deletion (the one source
+/// of "gone": the local store writes it whenever a delete is applied, live
+/// or while syncing), `Some((message, false))` for a usable copy, `None` to
+/// ask Keybase. A fetched answer never says "gone": Keybase marks a deletion
+/// on a separate message, and an empty or partial answer (offline, still
+/// fetching, can't decrypt) proves nothing, so it reads as "can't be read".
+fn local_linked_answer(
+    store: &LocalStore,
+    conversation_id: &ConversationId,
     message_id: &MessageId,
-) -> (Option<MessageRecord>, bool) {
-    let Some(found) = page.and_then(|page| {
-        page.messages
-            .into_iter()
-            .find(|message| &message.id == message_id)
-    }) else {
-        return (None, false);
-    };
-    match linked_message_unless_deleted(found) {
-        Some(message) => (Some(message), false),
-        None => (None, true),
+) -> Option<(Option<MessageRecord>, bool)> {
+    if store
+        .is_message_deleted(conversation_id, message_id)
+        .unwrap_or(false)
+    {
+        return Some((None, true));
     }
+    let message = store
+        .get_message_with_reactions(conversation_id, message_id)
+        .ok()
+        .flatten()
+        .filter(|message| !is_placeholder_message(message))?;
+    Some((linked_message_unless_deleted(message), false))
 }
 
 #[cfg(test)]
-mod linked_message_answer_tests {
+mod local_linked_answer_tests {
     use super::*;
 
-    fn page(messages: Vec<MessageRecord>) -> Option<ThreadPage> {
-        Some(ThreadPage {
-            messages,
-            ..ThreadPage::default()
-        })
-    }
-
     #[test]
-    fn only_a_deletion_from_keybase_counts_as_gone() {
-        let id = MessageId::new("12");
+    fn only_a_deletion_this_mac_recorded_counts_as_gone() {
+        let mut path = std::env::temp_dir();
+        path.push(format!(
+            "zbase-linked-answer-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |elapsed| elapsed.as_nanos())
+        ));
+        let store = LocalStore::open_at(path.clone()).expect("open store");
+        let chat = ConversationId::new("kb_conv:aa");
+        let saved = MessageId::new("12");
         let message = crate::domain::thread_view::test_message("kb_conv:aa", "12", "maya");
-        let (found, gone) = linked_message_answer(page(vec![message.clone()]), &id);
-        assert_eq!(found.map(|found| found.id), Some(id.clone()));
+
+        // Not on this Mac: ask Keybase.
+        assert!(local_linked_answer(&store, &chat, &saved).is_none());
+
+        // A copy here: shown, not gone.
+        store.persist_message(&message).expect("store message");
+        let (found, gone) = local_linked_answer(&store, &chat, &saved).expect("local copy");
+        assert_eq!(found.map(|found| found.id), Some(saved.clone()));
         assert!(!gone);
 
-        let mut deleted = message.clone();
-        deleted.event = Some(ChatEvent::MessageDeleted {
-            target_message_id: Some(id.clone()),
-        });
-        assert!(linked_message_answer(page(vec![deleted]), &id).1);
+        // Deleted, as syncing a delete records it: gone, copy or not.
+        store.delete_message(&chat, &saved).expect("record delete");
+        assert!(matches!(
+            local_linked_answer(&store, &chat, &saved),
+            Some((None, true))
+        ));
 
-        // No answer, an empty page (offline, still fetching, can't decrypt)
-        // or an older message in its place: can't be read now, not gone.
-        let older = crate::domain::thread_view::test_message("kb_conv:aa", "11", "maya");
-        for answer in [None, page(Vec::new()), page(vec![older])] {
-            let (found, gone) = linked_message_answer(answer, &id);
-            assert!(found.is_none());
-            assert!(!gone);
-        }
+        // Another conversation's message with the same number is untouched.
+        let other = ConversationId::new("kb_conv:bb");
+        assert!(local_linked_answer(&store, &other, &saved).is_none());
+
+        drop(store);
+        let _ = std::fs::remove_dir_all(path);
     }
 }
 
