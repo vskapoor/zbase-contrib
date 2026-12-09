@@ -18,7 +18,7 @@ use gpui_kit::{App, KeyBinding};
 
 /// Where T opens a thread: the main window, with no text field anywhere in the
 /// focus path (every text field carries one of these contexts).
-pub(crate) const REPLY_IN_THREAD_CONTEXT: &str = "Workspace && !TextField && !MultilineTextField && !QuickSwitcherTextField && !FindInChatTextField";
+pub(crate) const REPLY_IN_THREAD_CONTEXT: &str = "Workspace && !TextField && !MultilineTextField && !QuickSwitcherTextField && !FindInChatTextField && !LayoutControl";
 
 pub fn install(cx: &mut App) {
     cx.bind_keys([
@@ -795,6 +795,26 @@ mod message_bar_key_tests {
                 assert!(is(keys, &control, action), "{keys}");
             }
             assert!(is("shift-tab", &["Workspace"], &LayoutPrevious));
+            // The message keys never act from a layout control.
+            for keys in ["t", "left", "right"] {
+                let (bindings, _) = keymap.bindings_for_input(
+                    &[Keystroke::parse(keys).unwrap()],
+                    &control
+                        .iter()
+                        .map(|name| KeyContext::parse(name).unwrap())
+                        .collect::<Vec<_>>(),
+                );
+                assert!(
+                    bindings.first().is_none_or(|binding| {
+                        !binding
+                            .action()
+                            .partial_eq(&crate::app::commands::ReplyInThread)
+                            && !binding.action().partial_eq(&MessageBarNext)
+                            && !binding.action().partial_eq(&MessageBarPrevious)
+                    }),
+                    "{keys}"
+                );
+            }
             assert!(is(
                 "shift-tab",
                 &["Workspace", "MultilineTextField"],

@@ -17,12 +17,22 @@ impl AppWindow {
         }
     }
 
+    /// Back to the Messages tab, for anything that needs the messages in
+    /// view: find, jumping to a message, the keyboard on the messages.
+    pub(crate) fn show_messages_tab(&mut self) {
+        self.files_tab_for = None;
+    }
+
     pub(crate) fn set_conversation_tab(
         &mut self,
         tab: ConversationTab,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // The find bar works on the messages; it closes when Files shows.
+        if tab == ConversationTab::Files && self.models.find_in_chat.open {
+            self.close_find_in_chat(window, cx);
+        }
         let conversation = self.models.timeline.conversation_id.clone();
         self.files_tab_for = match tab {
             ConversationTab::Files => {
@@ -53,11 +63,17 @@ impl AppWindow {
         } else {
             self.models.thread_pane.width_px + SHELL_GAP_PX
         };
-        let width = (f32::from(window.viewport_size().width)
+        let beside_list = f32::from(window.viewport_size().width)
             - self.models.sidebar.width_px
-            - SHELL_GAP_PX
-            - pane)
-            .max(320.);
+            - 2. * SHELL_GAP_PX;
+        // In a narrow window the side panel floats over the conversation
+        // rather than taking room beside it.
+        let width = if beside_list - pane >= crate::views::MAIN_PANEL_MIN_WIDTH_PX {
+            beside_list - pane
+        } else {
+            beside_list
+        }
+        .max(320.);
         Some(crate::views::right_pane::files::render_files_tab(
             &self.models.timeline,
             width,
@@ -118,6 +134,12 @@ impl AppWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // From outside the controls, Shift-Tab comes in only from the
+        // messages; other places (a panel's edge, a picker) keep their own.
+        if self.layout_focus.focused(window).is_none() && !self.focus_handle.is_focused(window) {
+            cx.propagate();
+            return;
+        }
         self.move_layout_focus(false, window, cx);
     }
 
@@ -157,7 +179,10 @@ impl AppWindow {
                 self.with_sidebar_view(cx, |view, cx| view.step_list_view_menu(step, cx));
             }
             Some(LayoutControl::Search) if step > 0 => self.open_top_bar_search(window, cx),
-            _ => cx.propagate(),
+            // On a control, the arrows do nothing else: they never switch
+            // conversations from under it.
+            Some(_) => {}
+            None => cx.propagate(),
         }
     }
 

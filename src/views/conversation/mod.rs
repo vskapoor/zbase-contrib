@@ -541,6 +541,15 @@ fn header_actions(
     actions
 }
 
+/// What the conversation's name opens, and its tooltip: the details pane,
+/// in every kind of conversation (the ⓘ button it replaces is gone).
+fn title_opens(kind: &ConversationKind) -> (&'static str, RightPaneMode) {
+    match kind {
+        ConversationKind::Channel => ("Channel details", RightPaneMode::Details),
+        _ => ("Conversation details", RightPaneMode::Details),
+    }
+}
+
 /// The layout controls the conversation's header shows, in Tab order.
 pub(crate) fn header_controls(
     kind: &ConversationKind,
@@ -638,45 +647,22 @@ impl ConversationHeader {
             .when(is_channel || is_dm, |row| {
                 row.child(chevron_down_icon(text_secondary()))
             });
-        // The name opens the details (⇧⌘D) or, in a 1:1, the person's
-        // profile. The empty space beside it stays free for window dragging.
-        let title_content = if is_channel {
-            title_text
-                .id("conversation-header-title")
-                .cursor(CursorStyle::PointingHand)
-                .hover(|style| style.bg(tint(text_primary(), 0.07)))
-                .tooltip(TextTooltip::with_shortcut(
-                    "Channel details".to_string(),
-                    shortcut_label("⇧⌘D"),
-                ))
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.toggle_pane(RightPaneMode::Details, window, cx);
-                }))
-                .into_any_element()
-        } else if is_dm {
-            title_text
-                .id("conversation-header-title")
-                .cursor(CursorStyle::PointingHand)
-                .hover(|style| style.bg(tint(text_primary(), 0.07)))
-                .tooltip(TextTooltip::single_line("View profile".to_string()))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.open_dm_header_profile(cx);
-                }))
-                .into_any_element()
-        } else {
-            title_text
-                .id("conversation-header-title")
-                .cursor(CursorStyle::PointingHand)
-                .hover(|style| style.bg(tint(text_primary(), 0.07)))
-                .tooltip(TextTooltip::with_shortcut(
-                    "Conversation details".to_string(),
-                    shortcut_label("⇧⌘D"),
-                ))
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.toggle_pane(RightPaneMode::Details, window, cx);
-                }))
-                .into_any_element()
-        };
+        // The name opens the details (⇧⌘D) in every kind of conversation; a
+        // 1:1's picture opens the person's profile. The empty space beside it
+        // stays free for window dragging.
+        let (title_tooltip, title_pane) = title_opens(kind);
+        let title_content = title_text
+            .id("conversation-header-title")
+            .cursor(CursorStyle::PointingHand)
+            .hover(|style| style.bg(tint(text_primary(), 0.07)))
+            .tooltip(TextTooltip::with_shortcut(
+                title_tooltip.to_string(),
+                shortcut_label("⇧⌘D"),
+            ))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.toggle_pane(title_pane.clone(), window, cx);
+            }))
+            .into_any_element();
         // Slackbase (Slack-style layout): the topic as grey text on the
         // name's line (a 1:1 shows the person's presence there instead).
         let topic = Self::topic_line(conversation);
@@ -1063,14 +1049,32 @@ impl ConversationHeader {
                     badge
                 }
             }
-            ConversationKind::DirectMessage | ConversationKind::GroupDirectMessage => {
-                Avatar::render_participants_on(
-                    &conversation.participant_avatars,
-                    &conversation.summary.title,
-                    HEADER_MARK_PX,
-                    content_surface(),
-                )
+            ConversationKind::DirectMessage => {
+                // Slackbase (Slack-style layout): with ⓘ gone, a 1:1's name
+                // opens the details like a channel's; the person's picture
+                // opens their profile.
+                div()
+                    .id("chat-header-profile")
+                    .cursor(CursorStyle::PointingHand)
+                    .tooltip(TextTooltip::single_line("View profile".into()))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.open_dm_header_profile(cx);
+                    }))
+                    .child(Avatar::render_participants_on(
+                        &conversation.participant_avatars,
+                        &conversation.summary.title,
+                        HEADER_MARK_PX,
+                        content_surface(),
+                    ))
+                    .into_any_element()
             }
+            ConversationKind::GroupDirectMessage => Avatar::render_participants_on(
+                &conversation.participant_avatars,
+                &conversation.summary.title,
+                HEADER_MARK_PX,
+                content_surface(),
+            ),
         }
     }
 }
@@ -1239,6 +1243,23 @@ mod tests {
                 assert_eq!(actions[0].count, Some(7));
                 assert_eq!(actions[0].shortcut, "⇧⌘M");
             }
+        }
+    }
+
+    /// With the ⓘ button gone, the name opens the details (and so the bots)
+    /// in every kind of conversation, by mouse as well as ⇧⌘D.
+    #[test]
+    fn details_and_bots_remain_reachable_in_every_conversation_kind() {
+        for kind in [
+            ConversationKind::DirectMessage,
+            ConversationKind::GroupDirectMessage,
+            ConversationKind::Channel,
+        ] {
+            assert_eq!(
+                super::title_opens(&kind).1,
+                RightPaneMode::Details,
+                "{kind:?}"
+            );
         }
     }
 

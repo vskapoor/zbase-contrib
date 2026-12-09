@@ -6513,6 +6513,8 @@ impl AppWindow {
         self.unread_jump = None;
         self.capture_live_inputs(cx);
         self.models.dismiss_overlays();
+        // Slackbase: a message is shown in the Messages tab.
+        self.show_messages_tab();
         let route_changed = self.models.navigation.current != route;
         // Same as navigate_to: switching conversations should close any right pane.
         if route_changed
@@ -9950,6 +9952,8 @@ impl AppWindow {
         ) {
             return;
         }
+        // Slackbase: find works on the messages, so they come into view.
+        self.show_messages_tab();
         let conversation_id = self.models.conversation.summary.id.clone();
         let anchor_timestamp_ms = self.find_in_chat_anchor_timestamp();
         self.models
@@ -10137,6 +10141,9 @@ impl AppWindow {
     }
 
     fn jump_to_find_match(&mut self, message_id: MessageId, cx: &mut Context<Self>) {
+        // Slackbase: matches (and "Show in conversation" from Files) are
+        // shown in the Messages tab.
+        self.show_messages_tab();
         self.models.timeline.pending_scroll_target = Some(message_id.clone());
         self.models.timeline.highlighted_message_id = Some(message_id.clone());
         self.apply_pending_timeline_scroll_target();
@@ -11154,7 +11161,8 @@ impl AppWindow {
         let in_conversation = matches!(
             self.models.navigation.current,
             Route::Channel { .. } | Route::DirectMessage { .. }
-        );
+        ) && self.conversation_tab()
+            == crate::views::conversation::ConversationTab::Messages;
         match self.models.timeline.highlighted_message_id.clone() {
             // Slack's T only opens: on the open thread's own message it leaves
             // the panel as it is (Enter keeps Zbase's toggle).
@@ -11646,6 +11654,8 @@ impl AppWindow {
                 self.models.navigation.current,
                 Route::Channel { .. } | Route::DirectMessage { .. }
             )
+            // Slackbase: not while the Files tab hides the messages.
+            && self.conversation_tab() == crate::views::conversation::ConversationTab::Messages
     }
 
     /// Slackbase: Shift-Tab in the composer moves to the messages, on the
