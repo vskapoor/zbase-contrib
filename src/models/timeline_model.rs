@@ -266,6 +266,15 @@ impl MenuConfirmation {
         }
     }
 
+    /// Where the keyboard starts in the question: on Cancel, so pressing
+    /// Enter twice never deletes or replaces anything.
+    pub fn keyboard_start(self) -> usize {
+        self.items()
+            .iter()
+            .position(|item| *item == MessageMenuItem::Cancel)
+            .unwrap_or(0)
+    }
+
     pub fn items(self) -> Vec<MessageMenuItem> {
         match self {
             Self::ReplacePin => vec![MessageMenuItem::ReplacePin, MessageMenuItem::Cancel],
@@ -285,6 +294,22 @@ pub struct MessageMenu {
     pub highlighted: Option<usize>,
     /// Set while the menu asks a question before acting.
     pub confirmation: Option<MenuConfirmation>,
+}
+
+impl MessageMenu {
+    /// Whether the menu may act now: only in the conversation it opened in.
+    pub fn acts_in(&self, active_conversation: Option<&ConversationId>) -> bool {
+        active_conversation == Some(&self.conversation_id)
+    }
+}
+
+impl TimelineModel {
+    /// Another conversation is showing: a message's menu and keyboard bar
+    /// belong to the conversation they were opened in, so both go.
+    pub fn forget_message_menu(&mut self) {
+        self.message_menu = None;
+        self.bar_focus = None;
+    }
 }
 
 /// Moves a keyboard position among `len` choices: from nothing, forward lands
@@ -547,6 +572,45 @@ mod message_bar_tests {
             MenuConfirmation::Delete.items(),
             vec![ConfirmDelete, Cancel]
         );
+    }
+
+    #[test]
+    fn the_keyboard_starts_a_question_on_cancel_so_enter_twice_is_harmless() {
+        use super::MenuConfirmation;
+        for confirmation in [MenuConfirmation::Delete, MenuConfirmation::ReplacePin] {
+            let start = confirmation.keyboard_start();
+            assert_eq!(
+                confirmation.items()[start],
+                MessageMenuItem::Cancel,
+                "{confirmation:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_menu_acts_only_in_the_conversation_it_opened_in() {
+        use super::{ConversationId, MessageId, MessageMenu, TimelineModel};
+        let menu = MessageMenu {
+            conversation_id: ConversationId::new("team.general"),
+            message_id: MessageId::new("42"),
+            is_thread: false,
+            items: vec![MessageMenuItem::ConfirmDelete, MessageMenuItem::Cancel],
+            highlighted: Some(1),
+            confirmation: Some(super::MenuConfirmation::Delete),
+        };
+        assert!(menu.acts_in(Some(&ConversationId::new("team.general"))));
+        // Message 42 there is a different message: refused.
+        assert!(!menu.acts_in(Some(&ConversationId::new("team.random"))));
+        assert!(!menu.acts_in(None));
+
+        let mut timeline = TimelineModel {
+            message_menu: Some(menu),
+            bar_focus: Some(3),
+            ..TimelineModel::default()
+        };
+        timeline.forget_message_menu();
+        assert_eq!(timeline.message_menu, None);
+        assert_eq!(timeline.bar_focus, None);
     }
 
     #[test]

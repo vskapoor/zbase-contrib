@@ -4215,6 +4215,9 @@ impl AppWindow {
     }
 
     fn reset_timeline_scroll_state(&mut self) {
+        // Slackbase: every navigation (sidebar, keyboard, quick switcher, back
+        // and forward) drops the old conversation's message menu.
+        self.models.timeline.forget_message_menu();
         self.timeline_unseen_count = 0;
         self.last_timeline_message_count = timeline_message_count(&self.models);
         self.last_timeline_latest_message_id =
@@ -5057,8 +5060,7 @@ impl AppWindow {
         if conversation_changed {
             // Slackbase: a message's bar and More menu belong to its own
             // conversation; message numbers repeat across conversations.
-            self.models.timeline.message_menu = None;
-            self.models.timeline.bar_focus = None;
+            self.models.timeline.forget_message_menu();
             self.message_menu_dismissed = None;
             self.pending_older_scroll_anchor = None;
             self.pending_older_scroll_seq = None;
@@ -11797,6 +11799,18 @@ impl AppWindow {
     ) {
         use crate::models::timeline_model::MessageMenuItem;
         let menu = self.models.timeline.message_menu.clone();
+        // Message numbers repeat across conversations: a menu acts only in the
+        // conversation it was opened in. Deleting is for everyone and final.
+        let active = self.app_store.snapshot().timeline.conversation_id.clone();
+        if menu
+            .as_ref()
+            .is_some_and(|menu| !menu.acts_in(active.as_ref()))
+        {
+            self.models.timeline.message_menu = None;
+            self.models.timeline.bar_focus = None;
+            self.refresh(cx);
+            return;
+        }
         let is_thread = menu.as_ref().is_some_and(|menu| menu.is_thread);
         let conversation_id = menu
             .as_ref()
@@ -11810,7 +11824,7 @@ impl AppWindow {
             let by_keyboard = menu.highlighted.is_some();
             menu.items = confirmation.items();
             menu.confirmation = Some(confirmation);
-            menu.highlighted = by_keyboard.then_some(0);
+            menu.highlighted = by_keyboard.then_some(confirmation.keyboard_start());
             self.refresh(cx);
             return;
         }
