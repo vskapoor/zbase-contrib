@@ -6307,6 +6307,8 @@ fn run_load_linked_message(
                 .into_iter()
                 .find(|message| message.id == message_id)
         })
+        // A body-less answer reads as "can't be read now", as locally.
+        .filter(|message| !is_placeholder_message(message))
         .and_then(linked_message_unless_deleted);
     // A fetched answer never says "gone": see `local_linked_answer`.
     let gone = false;
