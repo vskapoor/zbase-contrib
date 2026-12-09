@@ -143,6 +143,10 @@ impl TimelineModel {
                 && is_message
                 && message.send_state == crate::domain::message::MessageSendState::Sent,
             is_pinned: self.pinned_message_id.as_ref() == Some(&message.id),
+            other_message_pinned: self
+                .pinned_message_id
+                .as_ref()
+                .is_some_and(|pinned| pinned != &message.id),
         }
     }
 }
@@ -180,6 +184,12 @@ pub enum MessageMenuItem {
     Unpin,
     Edit,
     Delete,
+    /// Confirms pinning over the message pinned now.
+    ReplacePin,
+    /// Confirms deleting the message for everyone.
+    ConfirmDelete,
+    /// Backs out of a confirmation.
+    Cancel,
 }
 
 /// What the "More actions" menu needs to know about one message.
@@ -192,6 +202,8 @@ pub struct MessageMenuFacts {
     pub can_pin: bool,
     /// This message is the conversation's pinned message.
     pub is_pinned: bool,
+    /// A different message is pinned now, so pinning this one replaces it.
+    pub other_message_pinned: bool,
 }
 
 impl MessageMenuItem {
@@ -222,6 +234,42 @@ impl MessageMenuItem {
             Self::Unpin => "Unpin",
             Self::Edit => "Edit message",
             Self::Delete => "Delete message",
+            Self::ReplacePin => "Replace pinned message",
+            Self::ConfirmDelete => "Delete for everyone",
+            Self::Cancel => "Cancel",
+        }
+    }
+
+    /// The confirmation step an item asks for before it acts, if any.
+    pub fn confirmation(self, facts: MessageMenuFacts) -> Option<MenuConfirmation> {
+        match self {
+            Self::Pin if facts.other_message_pinned => Some(MenuConfirmation::ReplacePin),
+            Self::Delete => Some(MenuConfirmation::Delete),
+            _ => None,
+        }
+    }
+}
+
+/// Slackbase: a question the More menu asks before acting.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuConfirmation {
+    /// KB-S4: pinning replaces the pinned message for everyone.
+    ReplacePin,
+    Delete,
+}
+
+impl MenuConfirmation {
+    pub fn question(self) -> &'static str {
+        match self {
+            Self::ReplacePin => "Replace the pinned message? Everyone here will see the new one.",
+            Self::Delete => "Delete this message for everyone?",
+        }
+    }
+
+    pub fn items(self) -> Vec<MessageMenuItem> {
+        match self {
+            Self::ReplacePin => vec![MessageMenuItem::ReplacePin, MessageMenuItem::Cancel],
+            Self::Delete => vec![MessageMenuItem::ConfirmDelete, MessageMenuItem::Cancel],
         }
     }
 }
@@ -229,10 +277,14 @@ impl MessageMenuItem {
 /// Slackbase: the open "More actions" menu and the item the keyboard is on.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MessageMenu {
+    /// The conversation the menu was opened in; its actions go there.
+    pub conversation_id: ConversationId,
     pub message_id: MessageId,
     pub is_thread: bool,
     pub items: Vec<MessageMenuItem>,
     pub highlighted: Option<usize>,
+    /// Set while the menu asks a question before acting.
+    pub confirmation: Option<MenuConfirmation>,
 }
 
 /// Moves a keyboard position among `len` choices: from nothing, forward lands
@@ -460,6 +512,41 @@ mod message_bar_tests {
         );
         assert_eq!(Pin.label(), "Pin to conversation");
         assert_eq!(Unpin.label(), "Unpin");
+    }
+
+    #[test]
+    fn replacing_a_pin_and_deleting_ask_first() {
+        use super::MenuConfirmation;
+        use MessageMenuItem::*;
+        let nothing_pinned = MessageMenuFacts {
+            can_pin: true,
+            ..MessageMenuFacts::default()
+        };
+        let other_pinned = MessageMenuFacts {
+            other_message_pinned: true,
+            ..nothing_pinned
+        };
+        // Pinning into an empty banner needs no question; over another pin it does.
+        assert_eq!(Pin.confirmation(nothing_pinned), None);
+        assert_eq!(
+            Pin.confirmation(other_pinned),
+            Some(MenuConfirmation::ReplacePin)
+        );
+        assert_eq!(
+            Delete.confirmation(nothing_pinned),
+            Some(MenuConfirmation::Delete)
+        );
+        for item in [CopyText, Unpin, Edit, ReplacePin, ConfirmDelete, Cancel] {
+            assert_eq!(item.confirmation(other_pinned), None, "{item:?}");
+        }
+        assert_eq!(
+            MenuConfirmation::ReplacePin.items(),
+            vec![ReplacePin, Cancel]
+        );
+        assert_eq!(
+            MenuConfirmation::Delete.items(),
+            vec![ConfirmDelete, Cancel]
+        );
     }
 
     #[test]

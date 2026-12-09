@@ -1620,10 +1620,14 @@ impl TimelineList {
                     })
                     .collect();
                 let more_menu = bar.menu.map(|menu| {
-                    let entries = menu
-                        .items
-                        .iter()
-                        .map(|item| {
+                    let question = menu.confirmation.map(|confirmation| {
+                        crate::views::popup_menu::PopupMenuEntry::Heading(
+                            confirmation.question().into(),
+                        )
+                    });
+                    let entries = question
+                        .into_iter()
+                        .chain(menu.items.iter().map(|item| {
                             let item = *item;
                             let message_id = message_id.clone();
                             crate::views::popup_menu::PopupMenuEntry::item(
@@ -1637,14 +1641,15 @@ impl TimelineList {
                                     );
                                 }),
                             )
-                        })
+                        }))
                         .collect();
+                    let menu_width = if menu.confirmation.is_some() { 260. } else { 170. };
                     gpui_kit::anchored()
                         .anchor(gpui_kit::Anchor::TopRight)
                         .offset(gpui_kit::point(px(0.), px(4.)))
                         .child(crate::views::popup_menu::popup_menu_highlighted(
                             "message-more-menu",
-                            170.,
+                            menu_width,
                             entries,
                             menu.highlighted,
                             cx.listener(|this, _, _, cx| this.close_message_menu(true, cx)),

@@ -1437,23 +1437,14 @@ impl ChatBackend for KeybaseBackend {
                     if let Err(error) = &pin_result {
                         return Err(BackendError::OperationFailed(error.to_string()));
                     }
-                    if pin_result.is_ok() {
-                        let raw_for_inbox = raw_conversation_id.clone();
-                        let path_for_inbox = path.clone();
-                        if let Ok(inbox) = runtime.block_on(async move {
-                            let transport =
-                                FramedMsgpackTransport::connect(&path_for_inbox).await?;
-                            let mut client = KeybaseRpcClient::new(transport);
-                            fetch_inbox_for_conversation_id(&mut client, &raw_for_inbox).await
-                        }) && let Some(pinned) =
-                            extract_pinned_state_for_conversation(&inbox, &conversation_id)
-                        {
-                            emitted.push(BackendEvent::PinnedStateUpdated {
-                                conversation_id: conversation_id.clone(),
-                                pinned,
-                            });
-                        }
-                    }
+                    let pinned_id = MessageId::new(raw_message_id.to_string());
+                    emitted.push(refreshed_pin_event(
+                        &runtime,
+                        &path,
+                        &raw_conversation_id,
+                        &conversation_id,
+                        Some(&pinned_id),
+                    ));
                 } else {
                     return Err(BackendError::OperationFailed(
                         "Keybase connection is unavailable".into(),
@@ -1487,23 +1478,13 @@ impl ChatBackend for KeybaseBackend {
                     if let Err(error) = &unpin_result {
                         return Err(BackendError::OperationFailed(error.to_string()));
                     }
-                    if unpin_result.is_ok() {
-                        let raw_for_inbox = raw_conversation_id.clone();
-                        let path_for_inbox = path.clone();
-                        if let Ok(inbox) = runtime.block_on(async move {
-                            let transport =
-                                FramedMsgpackTransport::connect(&path_for_inbox).await?;
-                            let mut client = KeybaseRpcClient::new(transport);
-                            fetch_inbox_for_conversation_id(&mut client, &raw_for_inbox).await
-                        }) && let Some(pinned) =
-                            extract_pinned_state_for_conversation(&inbox, &conversation_id)
-                        {
-                            emitted.push(BackendEvent::PinnedStateUpdated {
-                                conversation_id: conversation_id.clone(),
-                                pinned,
-                            });
-                        }
-                    }
+                    emitted.push(refreshed_pin_event(
+                        &runtime,
+                        &path,
+                        &raw_conversation_id,
+                        &conversation_id,
+                        None,
+                    ));
                 } else {
                     return Err(BackendError::OperationFailed(
                         "Keybase connection is unavailable".into(),
@@ -13378,6 +13359,50 @@ fn extract_conv_from_notify(event: &KeybaseNotifyEvent) -> Option<&Value> {
     None
 }
 
+/// KB-S4: after a pin (`expected` is the pinned message) or an unpin
+/// (`expected` is `None`), re-reads the conversation's pinned message, once
+/// more if the first read fails or still shows the old state. If both do, it
+/// says so instead of leaving a stale banner unexplained.
+fn refreshed_pin_event(
+    runtime: &tokio::runtime::Runtime,
+    path: &std::path::Path,
+    raw_conversation_id: &[u8],
+    conversation_id: &ConversationId,
+    expected: Option<&MessageId>,
+) -> BackendEvent {
+    for _attempt in 0..2 {
+        let read = runtime.block_on(async {
+            let transport = FramedMsgpackTransport::connect(path).await?;
+            let mut client = KeybaseRpcClient::new(transport);
+            fetch_inbox_for_conversation_id(&mut client, raw_conversation_id).await
+        });
+        let pinned = read
+            .ok()
+            .and_then(|inbox| extract_pinned_state_for_conversation(&inbox, conversation_id));
+        if let Some(pinned) = pinned
+            && pin_read_is_current(&pinned, expected)
+        {
+            return BackendEvent::PinnedStateUpdated {
+                conversation_id: conversation_id.clone(),
+                pinned,
+            };
+        }
+    }
+    BackendEvent::PinRefreshFailed {
+        conversation_id: conversation_id.clone(),
+        unpinned: expected.is_none(),
+    }
+}
+
+/// Whether a re-read already shows the pin or unpin that just went through.
+fn pin_read_is_current(pinned: &PinnedState, expected: Option<&MessageId>) -> bool {
+    let shown = pinned.items.first().and_then(|item| item.message_id());
+    match expected {
+        Some(message_id) => shown == Some(message_id),
+        None => pinned.items.is_empty(),
+    }
+}
+
 fn extract_pinned_state_for_conversation(
     inbox_response: &Value,
     conversation_id: &ConversationId,
@@ -16917,6 +16942,39 @@ mod tests {
 
     fn command_feedback(text: &str) -> Option<Option<String>> {
         builtin_command(text).map(|command| command.feedback)
+    }
+
+    #[test]
+    fn a_pin_re_read_counts_only_once_it_shows_the_change() {
+        use crate::domain::pins::{PinnedItem, PinnedTarget};
+        let pinned = |id: &str| PinnedState {
+            items: vec![PinnedItem {
+                id: format!("pin-{id}"),
+                target: PinnedTarget::Message {
+                    message_id: MessageId::new(id),
+                },
+                pinned_by: None,
+                pinned_at_ms: None,
+                preview: None,
+            }],
+        };
+        let just_pinned = MessageId::new("42");
+        assert!(super::pin_read_is_current(
+            &pinned("42"),
+            Some(&just_pinned)
+        ));
+        // Still the old pin, or none yet: stale, read again.
+        assert!(!super::pin_read_is_current(
+            &pinned("7"),
+            Some(&just_pinned)
+        ));
+        assert!(!super::pin_read_is_current(
+            &PinnedState::default(),
+            Some(&just_pinned)
+        ));
+        // After an unpin, only an empty banner is current.
+        assert!(super::pin_read_is_current(&PinnedState::default(), None));
+        assert!(!super::pin_read_is_current(&pinned("42"), None));
     }
 
     #[test]
