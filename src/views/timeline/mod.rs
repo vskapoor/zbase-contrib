@@ -1738,6 +1738,22 @@ impl TimelineList {
     }
 
     fn message_caption_text(message: &crate::domain::message::MessageRecord) -> Option<String> {
+        Self::message_text_with(message, false)
+    }
+
+    /// Slackbase: the message's text for a one-line preview (Saved, Threads,
+    /// reply quotes): a stock emoji shows as itself, as in the conversation;
+    /// a custom one keeps its `:name:`.
+    pub(crate) fn message_preview_text(
+        message: &crate::domain::message::MessageRecord,
+    ) -> Option<String> {
+        Self::message_text_with(message, true)
+    }
+
+    fn message_text_with(
+        message: &crate::domain::message::MessageRecord,
+        stock_emoji_as_emoji: bool,
+    ) -> Option<String> {
         let caption = message
             .fragments
             .iter()
@@ -1746,7 +1762,13 @@ impl TimelineList {
                 | MessageFragment::Code { text, .. }
                 | MessageFragment::Quote(text) => text.clone(),
                 MessageFragment::InlineCode(text) => format!("`{text}`"),
-                MessageFragment::Emoji { alias, .. } => format!(":{alias}:"),
+                MessageFragment::Emoji { alias, source_ref } => {
+                    match (stock_emoji_as_emoji, source_ref.is_none()) {
+                        (true, true) => crate::util::emoji_aliases::standard_emoji_for_alias(alias)
+                            .map_or_else(|| format!(":{alias}:"), str::to_string),
+                        _ => format!(":{alias}:"),
+                    }
+                }
                 MessageFragment::Mention(user_id) => format!("@{}", user_id.0),
                 MessageFragment::ChannelMention { name } => format!("#{name}"),
                 MessageFragment::BroadcastMention(BroadcastKind::Here) => "@here".to_string(),

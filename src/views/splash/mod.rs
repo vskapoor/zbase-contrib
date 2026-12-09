@@ -5,7 +5,9 @@ use gpui_kit::{
     ParentElement, SharedString, Styled, div, img, point, px, rgb,
 };
 
-const APP_ICON_ASSET: &str = "assets/icons/app-icon.png";
+/// Slackbase: the Slackbase icon, drawn from its source with clear corners so
+/// it sits on the start-up screen without a white square in dark mode.
+const APP_ICON_ASSET: &str = "assets/icons/slackbase-app-icon.svg";
 
 #[derive(Default)]
 pub struct SplashView;
@@ -145,4 +147,26 @@ fn keycap(
         .font_weight(FontWeight::MEDIUM)
         .child(label.to_string())
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::AssetSource;
+
+    /// The start-up icon is bundled, and nothing paints a full-size background
+    /// behind its rounded square, so its corners stay clear in dark mode.
+    #[test]
+    fn the_start_up_icon_is_bundled_with_clear_corners() {
+        let svg = crate::app::assets::KbuiAssets
+            .load(super::APP_ICON_ASSET)
+            .expect("loads")
+            .expect("bundled");
+        let svg = std::str::from_utf8(&svg).expect("text");
+        assert!(svg.starts_with("<svg"));
+        assert!(svg.contains(r#"rx="185""#), "the rounded square");
+        assert!(
+            !svg.contains(r#"<rect x="0" y="0""#) && !svg.contains(r#"<rect width="1024""#),
+            "no full-size background"
+        );
+    }
 }

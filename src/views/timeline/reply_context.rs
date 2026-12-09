@@ -54,7 +54,7 @@ pub(super) fn cached_reply_context(
 /// `max_graphemes` with an ellipsis.
 pub(crate) fn message_excerpt(message: &MessageRecord, max_graphemes: usize) -> String {
     use unicode_segmentation::UnicodeSegmentation;
-    let text = TimelineList::message_caption_text(message)
+    let text = TimelineList::message_preview_text(message)
         .or_else(|| message.attachments.first().map(attachment_display_label))
         .unwrap_or_default()
         .split_whitespace()
@@ -147,6 +147,38 @@ mod tests {
         reply.conversation_id = ConversationId::new("conversation");
         timeline.rows.clear();
         assert_eq!(cached_reply_context(&reply, &timeline), None);
+    }
+
+    /// Slackbase: a one-line preview (Saved, Threads, reply quotes) shows a
+    /// stock emoji as the emoji, as the conversation does; a custom emoji
+    /// keeps its name, since only the conversation can draw its picture.
+    #[test]
+    fn previews_show_stock_emoji_as_emoji_and_custom_ones_by_name() {
+        let mut message = row("1", "").message;
+        message.fragments = vec![
+            MessageFragment::Text("thanks ".into()),
+            MessageFragment::Emoji {
+                alias: "pray".into(),
+                source_ref: None,
+            },
+            MessageFragment::Text(" ".into()),
+            MessageFragment::Emoji {
+                alias: "partyparrot".into(),
+                source_ref: Some(crate::domain::message::EmojiSourceRef {
+                    backend_id: crate::domain::backend::BackendId("keybase".into()),
+                    ref_key: "partyparrot".into(),
+                }),
+            },
+            MessageFragment::Text(" ".into()),
+            MessageFragment::Emoji {
+                alias: "not-a-real-emoji".into(),
+                source_ref: None,
+            },
+        ];
+        assert_eq!(
+            message_excerpt(&message, 100),
+            "thanks 🙏 :partyparrot: :not-a-real-emoji:"
+        );
     }
 
     #[test]

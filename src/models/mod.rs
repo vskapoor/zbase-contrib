@@ -907,6 +907,18 @@ impl AppModels {
         self.quick_switcher.apply_local_results(local.results);
     }
 
+    /// Slackbase: whether Return in Search means "Find in" this conversation:
+    /// when that row is chosen, or when words are typed and nothing else
+    /// matches them. Otherwise Return keeps ⌘K's habit of opening the top
+    /// match.
+    pub fn quick_switcher_return_finds_in_conversation(&self) -> bool {
+        let switcher = &self.quick_switcher;
+        switcher.find_row.is_some()
+            && (switcher.find_row_selected
+                || (!switcher.query.trim().is_empty()
+                    && self.quick_switcher_selected_result().is_none()))
+    }
+
     pub fn move_quick_switcher_selection(&mut self, direction: isize) {
         let has_find_row = self.quick_switcher.find_row.is_some();
         // Slackbase (Slack-style layout): the "Find in" row sits above the

@@ -346,6 +346,31 @@ fn find_row_sits_above_the_results_for_the_arrow_keys() {
     }
 }
 
+/// Return keeps ⌘K's habit of opening the top match, and finds in the
+/// conversation when that row is chosen or when nothing else matches the
+/// typed words, so they are never dropped.
+#[test]
+fn return_finds_in_the_conversation_only_when_chosen_or_nothing_else_matches() {
+    let mut models = AppModels::empty_with_settings(SettingsModel::default());
+    models.quick_switcher.find_row = Some("#general".into());
+    models.quick_switcher.query = "deploy".into();
+    models.quick_switcher.results = vec![plain_result("a")];
+    assert!(!models.quick_switcher_return_finds_in_conversation());
+    models.quick_switcher.find_row_selected = true;
+    assert!(models.quick_switcher_return_finds_in_conversation());
+
+    models.quick_switcher.find_row_selected = false;
+    models.quick_switcher.results.clear();
+    assert!(models.quick_switcher_return_finds_in_conversation());
+    // With nothing typed, Return has nothing to find.
+    models.quick_switcher.query = "  ".into();
+    assert!(!models.quick_switcher_return_finds_in_conversation());
+    // Outside a conversation there is no row, so no find.
+    models.quick_switcher.query = "deploy".into();
+    models.quick_switcher.find_row = None;
+    assert!(!models.quick_switcher_return_finds_in_conversation());
+}
+
 #[test]
 fn find_row_names_the_open_conversation_only() {
     let mut models = AppModels::empty_with_settings(SettingsModel::default());

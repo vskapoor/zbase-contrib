@@ -155,11 +155,17 @@ impl AppWindow {
             return;
         };
         match control {
-            LayoutControl::Search => self.open_top_bar_search(window, cx),
+            LayoutControl::Search => {
+                self.open_top_bar_search(window, cx);
+                self.layout_return_focus = Some(control);
+            }
             LayoutControl::ListView => {
                 self.with_sidebar_view(cx, |view, cx| view.activate_list_view_menu(cx));
             }
-            LayoutControl::Compose => self.open_new_chat(window, cx),
+            LayoutControl::Compose => {
+                self.open_new_chat(window, cx);
+                self.layout_return_focus = Some(control);
+            }
             LayoutControl::MessagesTab => {
                 self.set_conversation_tab(ConversationTab::Messages, window, cx);
             }
@@ -171,6 +177,28 @@ impl AppWindow {
         }
     }
 
+    /// Escape closing Search or New message: the control that opened it from
+    /// the keyboard, if that is what is closing. Taken either way.
+    pub(crate) fn take_layout_return_focus(&mut self) -> Option<LayoutControl> {
+        let overlay = &self.models.overlay;
+        let (search_open, new_chat_open) = (overlay.quick_switcher_open, overlay.new_chat_open);
+        self.layout_return_focus
+            .take()
+            .filter(|control| returns_focus_to(*control, search_open, new_chat_open))
+    }
+
+    /// Gives the keyboard back to a control, with its ring showing.
+    pub(crate) fn focus_layout_control(
+        &mut self,
+        control: LayoutControl,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.focus(self.layout_focus.handle(control), cx);
+        self.push_layout_focus_to_sidebar(window, cx);
+        self.refresh(cx);
+    }
+
     /// Up and Down move through the Recent menu (opening it first). Down on
     /// Search opens its list. Elsewhere they keep their usual meaning.
     fn layout_arrow(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
@@ -178,7 +206,10 @@ impl AppWindow {
             Some(LayoutControl::ListView) => {
                 self.with_sidebar_view(cx, |view, cx| view.step_list_view_menu(step, cx));
             }
-            Some(LayoutControl::Search) if step > 0 => self.open_top_bar_search(window, cx),
+            Some(LayoutControl::Search) if step > 0 => {
+                self.open_top_bar_search(window, cx);
+                self.layout_return_focus = Some(LayoutControl::Search);
+            }
             // On a control, the arrows do nothing else: they never switch
             // conversations from under it.
             Some(_) => {}
@@ -249,5 +280,36 @@ impl AppWindow {
             .focused(window)
             .filter(|control| matches!(control, LayoutControl::ListView | LayoutControl::Compose));
         self.with_sidebar_view(cx, |view, cx| view.set_focused(focused, cx));
+    }
+}
+
+/// Whether Escape gives the keyboard back to `control`: only Search's list
+/// returns to Search, and only New message returns to the compose button.
+fn returns_focus_to(control: LayoutControl, search_open: bool, new_chat_open: bool) -> bool {
+    match control {
+        LayoutControl::Search => search_open,
+        LayoutControl::Compose => new_chat_open,
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::returns_focus_to;
+    use crate::views::layout_controls::LayoutControl;
+
+    #[test]
+    fn escape_returns_the_keyboard_only_to_the_control_whose_dialog_closes() {
+        assert!(returns_focus_to(LayoutControl::Search, true, false));
+        assert!(returns_focus_to(LayoutControl::Compose, false, true));
+        // Search was left (a result was opened) and New message is closing.
+        assert!(!returns_focus_to(LayoutControl::Search, false, true));
+        assert!(!returns_focus_to(LayoutControl::Compose, true, false));
+        assert!(!returns_focus_to(LayoutControl::Search, false, false));
+        for control in LayoutControl::ORDER {
+            if !matches!(control, LayoutControl::Search | LayoutControl::Compose) {
+                assert!(!returns_focus_to(control, true, true), "{control:?}");
+            }
+        }
     }
 }

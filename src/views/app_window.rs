@@ -481,6 +481,9 @@ pub struct AppWindow {
     /// Slackbase: the conversation whose Files tab is showing; every other
     /// conversation shows Messages.
     files_tab_for: Option<ConversationId>,
+    /// Slackbase: the control that opened Search or New message from the
+    /// keyboard, so Escape gives the keyboard back to it.
+    layout_return_focus: Option<crate::views::layout_controls::LayoutControl>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -1294,6 +1297,7 @@ impl AppWindow {
             sidebar_handles,
             layout_focus,
             files_tab_for: None,
+            layout_return_focus: None,
         }
     }
 
@@ -10083,6 +10087,7 @@ impl AppWindow {
     }
 
     pub(crate) fn open_new_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.layout_return_focus = None;
         self.models.dismiss_overlays();
         self.keybase_inspector.open = false;
         self.dispatch_ui_action(UiAction::OpenNewChat);
@@ -10116,6 +10121,7 @@ impl AppWindow {
     /// Opens or closes the quick switcher, moving focus into its input when it
     /// opens and back to the chat when it closes.
     pub(crate) fn toggle_quick_switcher(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.layout_return_focus = None;
         if self.models.overlay.new_chat_open || self.models.new_chat.open {
             self.dispatch_ui_action(UiAction::CloseNewChat);
         }
@@ -11396,7 +11402,7 @@ impl AppWindow {
             return;
         }
         if self.models.overlay.quick_switcher_open {
-            if self.models.quick_switcher.find_row_selected {
+            if self.models.quick_switcher_return_finds_in_conversation() {
                 self.find_in_conversation_from_search(window, cx);
             } else if let Some(selected) = self.models.quick_switcher_selected_result().cloned() {
                 if selected.kind != QuickSwitcherResultKind::Message {
@@ -11809,6 +11815,13 @@ impl AppWindow {
             );
         if !had_overlay && is_editing {
             self.cancel_edit(cx);
+            return;
+        }
+        // Slackbase: Search or New message opened from its button by keyboard
+        // gives the keyboard back to that button.
+        if let Some(control) = self.take_layout_return_focus() {
+            self.dismiss_overlays(cx);
+            self.focus_layout_control(control, window, cx);
             return;
         }
         self.dismiss_overlays(cx);
