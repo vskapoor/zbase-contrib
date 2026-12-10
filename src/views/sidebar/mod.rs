@@ -531,9 +531,8 @@ pub trait SidebarHost: SidebarRowHost {
         cx: &mut Context<Self>,
     );
     fn sidebar_toggle_section(&mut self, section_id: SidebarSectionId, cx: &mut Context<Self>);
-    /// Opens or closes the Starred section or one of its groups, by its
-    /// collapse key.
-    fn sidebar_toggle_starred_group(&mut self, key: String, cx: &mut Context<Self>);
+    /// Opens or closes the Starred section.
+    fn sidebar_toggle_starred(&mut self, cx: &mut Context<Self>);
     /// Persists the share of Grouped mode's list the conversations take;
     /// `None` sizes them automatically. Does nothing when it is unchanged.
     fn sidebar_save_conversations_share(&mut self, share: Option<f32>, cx: &mut Context<Self>);

@@ -57,6 +57,10 @@ pub struct SettingsModel {
     pub sidebar_modes: HashMap<String, SidebarMode>,
     pub sidebar_section_order: HashMap<String, Vec<String>>,
     pub sidebar_collapsed_sections: HashMap<String, HashSet<String>>,
+    /// The accounts whose Starred section is closed, keyed like
+    /// `sidebar_collapsed_sections`. Kept apart from the sections' state so
+    /// Starred never decides how sections open.
+    pub starred_collapsed: BTreeSet<String>,
     /// KB-S2: starred conversations, by account (the sidebar mode's key), as
     /// sidebar route keys ("channel:<id>", "dm:<id>"). Kept only in this
     /// Mac's settings file; never sent to Keybase or anywhere else.
@@ -94,6 +98,7 @@ impl Default for SettingsModel {
             sidebar_modes: HashMap::new(),
             sidebar_section_order: HashMap::new(),
             sidebar_collapsed_sections: HashMap::new(),
+            starred_collapsed: BTreeSet::new(),
             starred_conversations: HashMap::new(),
             saved_messages: HashMap::new(),
             sidebar_conversations_share: None,

@@ -94,15 +94,31 @@ pub(crate) fn parse_settings(raw: &str) -> SettingsModel {
             continue;
         }
 
+        if let Some(account_id) = key.strip_prefix("starred_collapsed.") {
+            if !account_id.is_empty() && value == "true" {
+                settings.starred_collapsed.insert(account_id.to_string());
+            }
+            continue;
+        }
+
         if let Some(account_id) = key.strip_prefix("sidebar_collapsed.") {
-            let collapsed = value
+            // A test build saved Starred's state among the sections
+            // ("starred", "starred:<section>"). Taken out here, so they never
+            // count as a section clicked; a closed Starred stays closed.
+            let mut collapsed: std::collections::HashSet<String> = value
                 .split(',')
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
                 .collect();
-            settings
-                .sidebar_collapsed_sections
-                .insert(account_id.to_string(), collapsed);
+            if collapsed.contains("starred") && !account_id.is_empty() {
+                settings.starred_collapsed.insert(account_id.to_string());
+            }
+            collapsed.retain(|key| key != "starred" && !key.starts_with("starred:"));
+            if !collapsed.is_empty() {
+                settings
+                    .sidebar_collapsed_sections
+                    .insert(account_id.to_string(), collapsed);
+            }
             continue;
         }
 
@@ -365,6 +381,10 @@ pub(crate) fn serialize_settings(settings: &SettingsModel) -> String {
                 ids.join(",")
             ));
         }
+    }
+
+    for account_id in &settings.starred_collapsed {
+        content.push_str(&format!("starred_collapsed.{account_id}=true\n"));
     }
 
     let mut starred_accounts = settings.starred_conversations.iter().collect::<Vec<_>>();

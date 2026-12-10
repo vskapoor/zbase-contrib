@@ -1436,7 +1436,7 @@ impl AppModels {
                 width_px: crate::views::sidebar_width_for_style(sidebar_style),
                 live_previews: Default::default(),
                 starred: Default::default(),
-                starred_collapsed: Default::default(),
+                starred_collapsed: false,
             },
             conversation: ConversationModel {
                 participant_avatars: Vec::new(),

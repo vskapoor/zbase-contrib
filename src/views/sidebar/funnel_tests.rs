@@ -69,7 +69,7 @@ impl SidebarHost for FunnelHost {
     }
     fn sidebar_show_hover_tooltip(&mut self, _: String, _: f32, _: f32, _: &mut Context<Self>) {}
     fn sidebar_toggle_section(&mut self, _: SidebarSectionId, _: &mut Context<Self>) {}
-    fn sidebar_toggle_starred_group(&mut self, _: String, _: &mut Context<Self>) {}
+    fn sidebar_toggle_starred(&mut self, _: &mut Context<Self>) {}
     fn sidebar_save_conversations_share(&mut self, _: Option<f32>, _: &mut Context<Self>) {}
     fn sidebar_reorder_section(
         &mut self,
