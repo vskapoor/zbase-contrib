@@ -9,15 +9,12 @@ use crate::{
     domain::route::Route,
     models::{sidebar_model::SidebarRow, sidebar_preview::PreviewLive},
     util::formatting::{sidebar_time_label, sidebar_time_label_compact},
-    views::{
-        accent, danger,
-        truncated_line::{Segment, TruncatedLine},
-    },
+    views::truncated_line::{Segment, TruncatedLine},
 };
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, Context, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, div, px, rgb, svg,
+    SharedString, StatefulInteractiveElement, Styled, div, px, svg,
 };
 
 /// Two text lines of 18 and 16px, 1px apart, centered beside the 32px lead.
@@ -159,7 +156,7 @@ impl PreviewRow<'_> {
                                                 .path("assets/icons/alert-triangle.svg")
                                                 .size(px(12.))
                                                 .flex_shrink_0()
-                                                .text_color(rgb(danger())),
+                                                .text_color(colors.danger),
                                         )
                                     })
                                     .child(div().flex_1().min_w(px(0.)).children(preview_line)),
@@ -197,11 +194,7 @@ fn preview_line(
         ),
         Some(PreviewLive::Draft(text)) => (
             Some(TruncatedLine::new(vec![
-                segment(
-                    "Draft: ".to_string(),
-                    rgb(accent()).into(),
-                    FontWeight::MEDIUM,
-                ),
+                segment("Draft: ".to_string(), colors.draft, FontWeight::MEDIUM),
                 segment(text.clone(), colors.secondary, FontWeight::NORMAL),
             ])),
             false,
@@ -209,7 +202,7 @@ fn preview_line(
         Some(PreviewLive::NotSent) => (
             Some(TruncatedLine::new(vec![segment(
                 "Not sent".to_string(),
-                rgb(danger()).into(),
+                colors.danger,
                 FontWeight::MEDIUM,
             )])),
             false,

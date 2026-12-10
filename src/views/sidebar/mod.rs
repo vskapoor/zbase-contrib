@@ -4,6 +4,8 @@ mod funnel_tests;
 mod grouped;
 mod preview_row;
 mod recent;
+#[cfg(test)]
+mod starred_band_tests;
 mod team_group;
 
 use preview_row::{PREVIEW_AVATAR_PX, PREVIEW_ROW_HEIGHT_PX, PreviewRow, title_segments};
@@ -176,6 +178,10 @@ pub(super) struct RowColors {
     pub keyboard: bool,
     /// The selected row, drawn in the accent fill while the window is key.
     pub selected: bool,
+    /// A failed send's "Not sent", in a red that reads on what the row sits on.
+    pub danger: Hsla,
+    /// The "Draft:" label, in an orange that reads on what the row sits on.
+    pub draft: Hsla,
 }
 
 impl RowColors {
@@ -196,6 +202,8 @@ impl RowColors {
                 raised: false,
                 keyboard: false,
                 selected: crate::views::window_is_active(),
+                danger: rgb(crate::views::danger()).into(),
+                draft: rgb(crate::views::accent()).into(),
             };
         }
         let background = hovered.then(crate::views::sidebar_hover_fill);
@@ -212,7 +220,21 @@ impl RowColors {
             raised: false,
             keyboard: false,
             selected: false,
+            danger: rgb(crate::views::danger()).into(),
+            draft: rgb(crate::views::accent()).into(),
         }
+    }
+
+    /// A row on Starred's warm band (unless it is the open row, which keeps
+    /// its own fill): avatar rings take the band's colour, and "Not sent" and
+    /// "Draft:" the red and orange that read on it, hovered too.
+    pub fn on_starred_band(mut self, on_band: bool, selected: bool) -> Self {
+        if on_band && !selected {
+            self.surface = rgb(crate::views::starred_band_bg()).into();
+            self.danger = rgb(crate::views::starred_band_danger()).into();
+            self.draft = rgb(crate::views::starred_band_draft()).into();
+        }
+        self
     }
 
     /// Marks the row the arrow keys are on.
@@ -1568,6 +1590,50 @@ fn hsla_to_rgb(color: Hsla) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Rows on Starred's band take its colours for avatar rings, "Not sent"
+    /// and "Draft:"; the open row keeps its own fill, and rows off the band
+    /// keep the list's colours. Both themes, at rest and hovered.
+    #[test]
+    fn rows_on_the_starred_band_take_its_colours() {
+        let read = RowActivity {
+            badge: 0,
+            mention: false,
+            muted: false,
+            is_unread: false,
+            attention: true,
+        };
+        for theme in [
+            crate::views::ThemeVariant::Light,
+            crate::views::ThemeVariant::Dark,
+        ] {
+            crate::views::with_theme(theme, || {
+                for hovered in [false, true] {
+                    let banded = RowColors::new(false, hovered, &read).on_starred_band(true, false);
+                    assert_eq!(hsla_to_rgb(banded.surface), crate::views::starred_band_bg());
+                    assert_eq!(
+                        hsla_to_rgb(banded.danger),
+                        crate::views::starred_band_danger()
+                    );
+                    assert_eq!(
+                        hsla_to_rgb(banded.draft),
+                        crate::views::starred_band_draft()
+                    );
+
+                    let listed =
+                        RowColors::new(false, hovered, &read).on_starred_band(false, false);
+                    let plain = RowColors::new(false, hovered, &read);
+                    assert_eq!(listed.surface, plain.surface);
+                    assert_eq!(hsla_to_rgb(listed.danger), crate::views::danger());
+                    assert_eq!(hsla_to_rgb(listed.draft), crate::views::accent());
+                }
+                let open = RowColors::new(true, false, &read);
+                let open_on_band = RowColors::new(true, false, &read).on_starred_band(true, true);
+                assert_eq!(open_on_band.surface, open.surface);
+                assert_eq!(open_on_band.background, open.background);
+            });
+        }
+    }
 
     #[test]
     fn the_compose_icon_is_bundled() {

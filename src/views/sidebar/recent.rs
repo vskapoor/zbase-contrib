@@ -77,6 +77,7 @@ pub(super) fn render<H: SidebarHost>(
                                             hovered: hovered.as_deref(),
                                             highlighted: highlighted.as_ref(),
                                             live: &live,
+                                            on_band: false,
                                         },
                                         cx,
                                     )
@@ -95,12 +96,24 @@ pub(super) fn render<H: SidebarHost>(
     super::scroll_viewport("sidebar-recent-bounce", scroll, list, reduced_motion)
 }
 
+/// Found by tests through `debug_bounds`: the band behind Starred.
+pub(super) const STARRED_BAND_SELECTOR: &str = "sidebar-starred-band";
+/// Corner radius of the band behind Starred.
+const STARRED_BAND_RADIUS_PX: f32 = 9.;
+/// The band's header and rows sit this far in from its edges: enough for
+/// their 6 px corners to stay inside its 9 px ones.
+const STARRED_BAND_INSET_PX: f32 = 2.;
+/// Space under the last row inside the band, so it doesn't end flush.
+const STARRED_BAND_BOTTOM_PX: f32 = 4.;
+
 /// KB-S2: the Starred section at the top of the list, in both layouts: its
 /// header and the starred conversations still listed, newest activity first.
 /// `None` when nothing starred is listed, so the section is not drawn.
 /// Its header opens and closes on click like the list's section headers;
 /// closed, it still lists unread rows and the open one. Grows with its rows
-/// up to two fifths of the list, then scrolls.
+/// up to two fifths of the list, then scrolls. Slackbase draws the whole
+/// section, header and rows, on one rounded warm band (owner, 10 December
+/// 2026: "Medium and go"), so it stands apart from Chats and the teams.
 pub(super) fn render_starred<H: SidebarHost>(
     sidebar: &SidebarModel,
     avatars: &HashMap<String, SidebarAvatar>,
@@ -129,6 +142,7 @@ pub(super) fn render_starred<H: SidebarHost>(
                     hovered,
                     highlighted,
                     live: &sidebar.live_previews,
+                    on_band: true,
                 },
                 cx,
             )
@@ -140,30 +154,40 @@ pub(super) fn render_starred<H: SidebarHost>(
         sidebar.starred_collapsed,
     )
     .on_click(cx.listener(|this, _, _, cx| this.sidebar_toggle_starred(cx)));
+    // The band ends where the rows below end (short of the scrollbar
+    // gutter), and holds its header and rows a little in from its edges, so
+    // their rounded hover and open fills stay inside its rounder corners.
+    let band = gpui_kit::div()
+        .debug_selector(|| STARRED_BAND_SELECTOR.into())
+        .min_h(px(0.))
+        .flex_shrink(1.)
+        .flex()
+        .flex_col()
+        .mr(px(super::SCROLLBAR_GUTTER_PX))
+        .p(px(STARRED_BAND_INSET_PX))
+        .pb(px(STARRED_BAND_BOTTOM_PX))
+        .rounded(px(STARRED_BAND_RADIUS_PX))
+        .bg(gpui_kit::rgb(crate::views::starred_band_bg()))
+        .child(header.flex_shrink_0())
+        .child(
+            gpui_kit::div()
+                .id("sidebar-starred-list")
+                .min_h(px(0.))
+                .flex_shrink(1.)
+                .flex()
+                .flex_col()
+                .overflow_y_scroll()
+                .track_scroll(scroll)
+                .children(elements),
+        );
     Some(
         gpui_kit::div()
             .flex_shrink_0()
             .max_h(relative(0.4))
             .flex()
             .flex_col()
-            .child(
-                gpui_kit::div()
-                    .flex_shrink_0()
-                    .pt(px(super::FIRST_SECTION_GAP_PX))
-                    .child(header),
-            )
-            .child(
-                gpui_kit::div()
-                    .id("sidebar-starred-list")
-                    .min_h(px(0.))
-                    .flex_shrink(1.)
-                    .flex()
-                    .flex_col()
-                    .overflow_y_scroll()
-                    .track_scroll(scroll)
-                    .pr(px(super::SCROLLBAR_GUTTER_PX))
-                    .children(elements),
-            )
+            .pt(px(super::FIRST_SECTION_GAP_PX))
+            .child(band)
             .into_any_element(),
     )
 }
@@ -189,6 +213,7 @@ pub(super) fn previews<H: SidebarRowHost>(
                 hovered,
                 highlighted: None,
                 live,
+                on_band: false,
             };
             render_row(recent, &ambiguous, avatars, state, cx)
         })
@@ -203,6 +228,8 @@ struct RowState<'a> {
     /// Keyboard highlight, drawn like hover.
     highlighted: Option<&'a Route>,
     live: &'a HashMap<String, PreviewLive>,
+    /// The row sits on Starred's warm band.
+    on_band: bool,
 }
 
 fn render_row<H: SidebarRowHost>(
@@ -218,6 +245,7 @@ fn render_row<H: SidebarRowHost>(
         hovered,
         highlighted,
         live,
+        on_band,
     } = state;
     let row = &recent.row;
     let selected = &row.route == current;
@@ -226,6 +254,7 @@ fn render_row<H: SidebarRowHost>(
     let row_id = format!("sidebar-recent-{route_key}");
     let is_hovered = hovered == Some(row_id.as_str()) || highlighted == Some(&row.route);
     let colors = RowColors::new(selected, is_hovered, &activity)
+        .on_starred_band(on_band, selected)
         .with_keyboard_focus(highlighted == Some(&row.route) && crate::views::window_is_active());
     // The grey team name after the title. In the compact looks, with no team
     // mark in front, every team channel names its team; otherwise only to

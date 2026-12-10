@@ -801,6 +801,45 @@ pub fn panel_shadow() -> Vec<BoxShadow> {
     ]
 }
 
+/// The warm band behind the Starred section (owner, 10 December 2026:
+/// "Medium"): the theme's accent as a tint. Dark: the accent at 13% over the
+/// list's colour; light: the theme's soft accent. Solid, even over the
+/// see-through list, so its text keeps AA whatever the desktop behind.
+pub fn starred_band_bg() -> u32 {
+    if is_dark_theme() {
+        mix_rgb(sidebar_bg(), accent(), 0.13)
+    } else {
+        accent_soft()
+    }
+}
+
+/// The failed-send red on Starred's band: the list's red loses AA there in
+/// the dark theme (4.2:1), so a lighter one; in light, a deeper one, which
+/// also fixes the list red's 3.8:1 on the band.
+pub fn starred_band_danger() -> u32 {
+    if is_dark_theme() { 0xff7a88 } else { 0xb4152a }
+}
+
+/// The "Draft:" orange on Starred's band: the accent in dark; in light the
+/// accent reads at only 4.0:1 on a hovered band row, so the pressed accent.
+pub fn starred_band_draft() -> u32 {
+    if is_dark_theme() {
+        accent()
+    } else {
+        accent_pressed()
+    }
+}
+
+/// `over` laid on `base` at `amount` (0 to 1), as one solid colour.
+fn mix_rgb(base: u32, over: u32, amount: f32) -> u32 {
+    let channel = |shift: u32| {
+        let base = ((base >> shift) & 0xff) as f32;
+        let over = ((over >> shift) & 0xff) as f32;
+        ((base + (over - base) * amount).round() as u32) << shift
+    };
+    channel(16) | channel(8) | channel(0)
+}
+
 /// Hover fill of a list row: a light wash that works over the see-through
 /// list as well as the solid one.
 pub fn sidebar_hover_fill() -> Hsla {
@@ -2107,6 +2146,46 @@ mod highlight_color_tests {
                 assert_ne!(inline_code_background(), mention_soft());
             });
         }
+    }
+
+    /// Slackbase's warm band behind Starred: the Medium tint (dark: the
+    /// accent at 13% over the list; light: about #ffeedc), with every text
+    /// colour the list draws on it at 4.5:1 or better, resting and hovered.
+    #[test]
+    fn text_on_the_starred_band_meets_aa_in_both_themes() {
+        for theme in [ThemeVariant::Light, ThemeVariant::Dark] {
+            with_theme(theme, || {
+                let band = starred_band_bg();
+                assert_ne!(band, sidebar_bg(), "{theme:?}: the band shows");
+                let hovered = composite(sidebar_hover_fill(), band);
+                for background in [band, hovered] {
+                    for foreground in [
+                        text_primary(),
+                        text_secondary(),
+                        list_secondary_ink_for(true),
+                        list_secondary_ink_for(false),
+                        starred_band_danger(),
+                        starred_band_draft(),
+                    ] {
+                        assert!(
+                            contrast(foreground, background) >= 4.5,
+                            "{theme:?}: {foreground:06x} on {background:06x}"
+                        );
+                    }
+                }
+            });
+        }
+        with_theme(ThemeVariant::Dark, || {
+            assert_eq!(starred_band_bg(), mix_rgb(sidebar_bg(), accent(), 0.13));
+        });
+        with_theme(ThemeVariant::Light, || {
+            let band = starred_band_bg();
+            // Within a few steps of the mock-up's #ffeedc.
+            for (shift, target) in [(16, 0xff), (8, 0xee), (0, 0xdc)] {
+                let value = ((band >> shift) & 0xff) as i32;
+                assert!((value - target).abs() <= 8, "light band {band:06x}");
+            }
+        });
     }
 
     #[test]
