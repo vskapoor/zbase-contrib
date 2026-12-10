@@ -78,6 +78,7 @@ pub fn write_pasted_image(bytes: &[u8]) -> io::Result<PathBuf> {
 
 /// Copies `source` into a private folder for Keybase to read while it sends.
 /// Reads the whole file: call it off the main thread.
+#[cfg(test)]
 pub fn copy_for_sending(source: &Path) -> io::Result<PathBuf> {
     copy_for_sending_in(source, &staging_root())
 }
@@ -128,7 +129,17 @@ fn keep_copy_in(source: &Path, root: &Path) -> io::Result<PathBuf> {
     })
 }
 
+/// [`copy_for_sending`], with `copied` growing as bytes are written, so a caller can tell a
+/// slow copy from a stalled one.
+pub fn copy_for_sending_counted(source: &Path, copied: &AtomicU64) -> io::Result<PathBuf> {
+    copy_counted_in(source, &staging_root(), copied)
+}
+
 fn copy_for_sending_in(source: &Path, root: &Path) -> io::Result<PathBuf> {
+    copy_counted_in(source, root, &AtomicU64::new(0))
+}
+
+fn copy_counted_in(source: &Path, root: &Path, copied: &AtomicU64) -> io::Result<PathBuf> {
     let name = file_name_of(source)?;
     // Checked before opening: opening a pipe would wait forever for a writer.
     if !fs::metadata(source)?.is_file() {
@@ -139,8 +150,22 @@ fn copy_for_sending_in(source: &Path, root: &Path) -> io::Result<PathBuf> {
         return Err(not_a_file());
     }
     write_private_file(root, SEND_PREFIX, &name, |file| {
-        io::copy(&mut input, file).map(|_| ())
+        copy_counting(&mut input, file, copied)
     })
+}
+
+fn copy_counting(input: &mut File, output: &mut File, copied: &AtomicU64) -> io::Result<()> {
+    let mut buffer = vec![0; 256 * 1024];
+    loop {
+        let read = match io::Read::read(input, &mut buffer) {
+            Ok(0) => return Ok(()),
+            Ok(read) => read,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        };
+        io::Write::write_all(output, &buffer[..read])?;
+        copied.fetch_add(read as u64, Ordering::Relaxed);
+    }
 }
 
 fn not_a_file() -> io::Error {

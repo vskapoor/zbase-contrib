@@ -1199,16 +1199,10 @@ impl ChatBackend for KeybaseBackend {
                                 upload_copy: None,
                                 command,
                             };
-                            match self.pending_outbox_sends.lock() {
-                                Ok(mut pending) => {
-                                    emitted.extend(pending.acknowledge(&response, meta))
-                                }
-                                Err(_) => emitted.push(BackendEvent::MessageSendFailed {
-                                    op_id: meta.op_id,
-                                    client_message_id: meta.client_message_id,
-                                    error: "Could not track the Keybase send. Check the conversation before retrying.".into(),
-                                }),
-                            }
+                            emitted.extend(
+                                PendingOutboxSends::lock(&self.pending_outbox_sends)
+                                    .acknowledge(&response, meta),
+                            );
                         }
                         Err(error) => {
                             emitted.push(BackendEvent::MessageSendFailed {
@@ -2340,12 +2334,13 @@ async fn run_listener_session(
         maybe_handle_new_conversation_notify(&event, sender, local_store);
         maybe_handle_team_type_notify(&event, sender, local_store);
         if let Some(progress) = parse_attachment_upload_progress(&event)
-            && let Some(client_message_id) = pending_outbox_sends.lock().ok().and_then(|pending| {
-                pending
-                    .pending
-                    .get(&progress.outbox_id)
-                    .map(|meta| meta.client_message_id.clone())
-            })
+            && let Some(client_message_id) = Some(PendingOutboxSends::lock(pending_outbox_sends))
+                .and_then(|pending| {
+                    pending
+                        .pending
+                        .get(&progress.outbox_id)
+                        .map(|meta| meta.client_message_id.clone())
+                })
             && sender
                 .send(BackendEvent::AttachmentUploadProgress {
                     client_message_id,
@@ -2359,12 +2354,7 @@ async fn run_listener_session(
         // A send Keybase gave up on after accepting it must not stay "sending".
         let failures: Vec<BackendEvent> = extract_failed_outbox_ids_from_notify(&event)
             .into_iter()
-            .filter_map(|outbox_id| {
-                pending_outbox_sends
-                    .lock()
-                    .ok()
-                    .and_then(|mut pending| pending.fail(outbox_id))
-            })
+            .filter_map(|outbox_id| PendingOutboxSends::lock(pending_outbox_sends).fail(outbox_id))
             .collect();
         if failures
             .into_iter()
@@ -2467,10 +2457,8 @@ async fn run_listener_session(
             } else {
                 let pending_send_meta =
                     extract_outbox_id_from_notify(&event).and_then(|outbox_id| {
-                        pending_outbox_sends
-                            .lock()
-                            .ok()
-                            .and_then(|mut pending| pending.confirm(outbox_id, &live_message))
+                        PendingOutboxSends::lock(pending_outbox_sends)
+                            .confirm(outbox_id, &live_message)
                     });
                 let live_reaction_map_deltas = parse_live_reaction_map_deltas_from_notify(
                     &event,

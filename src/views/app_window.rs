@@ -9932,11 +9932,13 @@ impl AppWindow {
             self.refresh(cx);
             return;
         }
-        if self.is_failed_file_message(&message_id) {
-            // A file reply can only be sent from its open thread; the row stays until then.
-            self.models
-                .push_toast(upload_retry::OPEN_THREAD_TO_RETRY, None);
-            self.refresh(cx);
+        if let Some(refusal) = self.file_retry_refusal(&message_id) {
+            // A message with a file never falls back to posting its caption alone; the row
+            // stays (a file reply can be sent again from its open thread).
+            if let Some(words) = refusal.words() {
+                self.models.push_toast(words, None);
+                self.refresh(cx);
+            }
             return;
         }
         let Some(retry_text) = retry_text.filter(|text| !text.is_empty()) else {

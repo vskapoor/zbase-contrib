@@ -16,11 +16,10 @@ impl AppWindow {
             .and_then(|message| failed_attachment_retry_action(message, open_thread))
     }
 
-    /// Whether this is a failed message carrying the person's own file. Such a message is
+    /// Why a message with a file cannot be resent now, if it carries one. Such a message is
     /// never retried as text: that would drop the file and post only its caption.
-    pub(super) fn is_failed_file_message(&self, message_id: &MessageId) -> bool {
-        self.shown_message(message_id)
-            .is_some_and(carries_failed_local_file)
+    pub(super) fn file_retry_refusal(&self, message_id: &MessageId) -> Option<FileRetryRefusal> {
+        self.shown_message(message_id).and_then(file_retry_refusal)
     }
 
     fn shown_message(&self, message_id: &MessageId) -> Option<&MessageRecord> {
@@ -48,6 +47,43 @@ impl AppWindow {
 
 /// What the person sees on Retry of a failed file reply whose thread is not open.
 pub(super) const OPEN_THREAD_TO_RETRY: &str = "Open its thread to send this file again.";
+/// What the person sees when a failed file cannot be sent again from where it was chosen.
+pub(super) const FILE_CANNOT_BE_RESENT: &str =
+    "Couldn't send this file again. Attach it again to send it.";
+
+/// Why Retry does not resend a message that carries a file.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum FileRetryRefusal {
+    /// A failed reply with the person's own file; its thread must be open to send it.
+    OpenThread,
+    /// A failed message whose file is not known by path; it cannot be sent again.
+    CannotResend,
+    /// Not a failed message; nothing to do.
+    NotFailed,
+}
+
+impl FileRetryRefusal {
+    /// What the person is told, if anything.
+    pub(super) fn words(&self) -> Option<&'static str> {
+        match self {
+            Self::OpenThread => Some(OPEN_THREAD_TO_RETRY),
+            Self::CannotResend => Some(FILE_CANNOT_BE_RESENT),
+            Self::NotFailed => None,
+        }
+    }
+}
+
+/// `None` for a message without a file, which the text retry handles.
+fn file_retry_refusal(message: &MessageRecord) -> Option<FileRetryRefusal> {
+    message.attachments.first()?;
+    Some(if message.send_state != MessageSendState::Failed {
+        FileRetryRefusal::NotFailed
+    } else if carries_failed_local_file(message) {
+        FileRetryRefusal::OpenThread
+    } else {
+        FileRetryRefusal::CannotResend
+    })
+}
 
 fn carries_failed_local_file(message: &MessageRecord) -> bool {
     message.send_state == MessageSendState::Failed
@@ -235,6 +271,40 @@ mod tests {
             assert!(failed_attachment_retry_action(&message, None).is_none());
             assert!(carries_failed_local_file(&message), "{caption:?}");
         }
+    }
+
+    #[test]
+    fn a_message_with_any_file_never_falls_back_to_sending_its_caption_alone() {
+        let mut reply = failed_file_message("the caption");
+        reply.thread_root_id = Some(MessageId::new("41"));
+        assert_eq!(
+            file_retry_refusal(&reply),
+            Some(FileRetryRefusal::OpenThread)
+        );
+        for source in [
+            Some(AttachmentSource::Url("https://example.test/x".into())),
+            Some(AttachmentSource::LocalPath("   ".into())),
+            None,
+        ] {
+            let mut message = failed_file_message("the caption");
+            message.attachments[0].source = source.clone();
+            assert!(failed_attachment_retry_action(&message, None).is_none());
+            assert_eq!(
+                file_retry_refusal(&message),
+                Some(FileRetryRefusal::CannotResend),
+                "{source:?}"
+            );
+            assert!(
+                FileRetryRefusal::CannotResend.words().is_some(),
+                "a give-up is shown"
+            );
+        }
+        let mut sent = failed_file_message("x");
+        sent.send_state = MessageSendState::Sent;
+        assert_eq!(file_retry_refusal(&sent), Some(FileRetryRefusal::NotFailed));
+        let mut text = failed_file_message("x");
+        text.attachments.clear();
+        assert_eq!(file_retry_refusal(&text), None, "left to the text retry");
     }
 
     #[test]

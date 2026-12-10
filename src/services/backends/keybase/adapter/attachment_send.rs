@@ -16,6 +16,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
         mpsc::{self, Sender},
     },
     time::Duration,
@@ -31,6 +32,10 @@ pub(super) const NOT_ALLOWED_TO_READ: &str =
 pub(super) const NOT_A_FILE: &str = "Only a single file can be sent, not a folder or an app.";
 /// What the person sees when the disk has no room for the copy.
 pub(super) const NO_DISK_SPACE: &str = "Not enough disk space to send this file.";
+/// What the person sees when reading the file stopped part way (a disconnected drive or
+/// network folder, a cloud file that is not on this Mac).
+pub(super) const FILE_STOPPED_READING: &str =
+    "Couldn't finish reading this file to send it. Check that it is available on this computer.";
 /// What the person sees when the copy failed for any other reason.
 pub(super) const COULD_NOT_PREPARE: &str = "Couldn't prepare this file to send it.";
 /// What the person sees when the send could not be handed to Keybase.
@@ -38,12 +43,14 @@ pub(super) const COULD_NOT_START_SEND: &str = "Couldn't send this file to Keybas
 /// What the person sees when Keybase took too long to accept the file; it may still send it.
 pub(super) const KEYBASE_DID_NOT_ANSWER: &str =
     "Keybase didn't answer in time. Check the conversation before retrying.";
-/// What the person sees when the send can no longer be followed.
-const COULD_NOT_TRACK_SEND: &str =
-    "Could not track the Keybase send. Check the conversation before retrying.";
 
 /// How long Keybase may take to accept a file before the send is shown as not sent.
 const KEYBASE_ACCEPT_LIMIT: Duration = Duration::from_secs(120);
+/// How long a copy may go without reading a single byte before it is given up, so one file on
+/// a stalled drive cannot hold every later send. A slow copy that keeps reading is never cut.
+/// As long as Keybase's own limit: the first read of a cloud file not yet on this Mac waits
+/// for its download.
+const COPY_STALL_LIMIT: Duration = KEYBASE_ACCEPT_LIMIT;
 
 type Job = (AttachmentSendRequest, Sender<BackendEvent>);
 
@@ -139,6 +146,7 @@ fn copy_failure_words(kind: io::ErrorKind) -> &'static str {
         io::ErrorKind::PermissionDenied => NOT_ALLOWED_TO_READ,
         io::ErrorKind::InvalidInput | io::ErrorKind::IsADirectory => NOT_A_FILE,
         io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => NO_DISK_SPACE,
+        io::ErrorKind::TimedOut => FILE_STOPPED_READING,
         _ => COULD_NOT_PREPARE,
     }
 }
@@ -169,9 +177,58 @@ pub(super) fn send_attachment_from_private_copy(
 /// afterwards leaves such a path alone, because only copies in the private folder are removed.
 fn file_keybase_reads(source: &Path) -> io::Result<PathBuf> {
     if cfg!(target_os = "macos") {
-        upload_staging::copy_for_sending(source)
+        copy_within_stall_limit(
+            source.to_path_buf(),
+            COPY_STALL_LIMIT,
+            upload_staging::copy_for_sending_counted,
+            |copy| {
+                upload_staging::remove_sending_copy(copy);
+            },
+        )
     } else {
         Ok(source.to_path_buf())
+    }
+}
+
+/// Runs `copy` on its own thread and gives it up once it has gone `stall_limit` without
+/// copying a byte, so a file on a stalled drive cannot hold every later send. A copy given up
+/// on removes what it made if it ever finishes.
+fn copy_within_stall_limit(
+    source: PathBuf,
+    stall_limit: Duration,
+    copy: impl FnOnce(&Path, &AtomicU64) -> io::Result<PathBuf> + Send + 'static,
+    discard: impl FnOnce(&Path) + Send + 'static,
+) -> io::Result<PathBuf> {
+    let copied = Arc::new(AtomicU64::new(0));
+    let (done, result) = mpsc::channel();
+    let counter = Arc::clone(&copied);
+    std::thread::Builder::new()
+        .name("attachment-copy".into())
+        .spawn(move || {
+            let made = copy(&source, &counter);
+            if let Err(mpsc::SendError(Ok(abandoned))) = done.send(made) {
+                discard(&abandoned);
+            }
+        })?;
+    let mut seen = 0;
+    loop {
+        match result.recv_timeout(stall_limit) {
+            Ok(made) => return made,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                let now = copied.load(Ordering::Relaxed);
+                if now == seen {
+                    // A copy that finished just now is used rather than left behind.
+                    return match result.try_recv() {
+                        Ok(made) => made,
+                        Err(_) => Err(io::ErrorKind::TimedOut.into()),
+                    };
+                }
+                seen = now;
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                return Err(io::Error::other("the copy stopped unexpectedly"));
+            }
+        }
     }
 }
 
@@ -210,11 +267,10 @@ fn send_with(
         upload_copy: Some(upload_copy.clone()),
         command: None,
     };
-    match pending.lock() {
-        Ok(mut pending) => pending.acknowledge(&response, meta).into_iter().collect(),
-        // Keybase took the file and may be reading the copy: it stays for the start-up sweep.
-        Err(_) => failure(request, COULD_NOT_TRACK_SEND),
-    }
+    PendingOutboxSends::lock(pending)
+        .acknowledge(&response, meta)
+        .into_iter()
+        .collect()
 }
 
 fn post_over_socket(request: &AttachmentSendRequest, upload_copy: &Path) -> io::Result<Value> {
