@@ -1,7 +1,7 @@
 use super::{
     DragPreview, DraggedSection, GroupedSplit, ROW_GAP_PX, ROW_INSET_PX, RowContext, RowLook,
     SCROLLBAR_GUTTER_PX, SECTION_HEADER_PX, SIDEBAR_PADDING_PX, Sidebar, SidebarHandles,
-    SidebarHost, disclosure, scroll_viewport,
+    SidebarHost, scroll_viewport,
     team_group::{TEAM_HEADER_PX, TeamHeader},
 };
 use crate::views::typography;
@@ -10,7 +10,7 @@ use crate::{
     models::sidebar_model::{GroupedListing, SidebarModel, SidebarRow, SidebarSection, TeamsItem},
     views::{
         accent, accent_strong, scroll_edge_fade, scroll_edge_fade_bottom, sidebar_card_shadow,
-        sidebar_hover_fill, sidebar_splitter_bg, sidebar_surface, text_secondary, tint,
+        sidebar_splitter_bg, sidebar_surface, text_secondary, tint,
     },
 };
 use gpui_kit::prelude::FluentBuilder;
@@ -389,21 +389,7 @@ fn section_header<H: SidebarHost>(section: &SidebarSection, cx: &mut Context<H>)
     let section_id = section.id.clone();
     let section_id_for_drop = section.id.clone();
     let drag_title = section.title.clone();
-    div()
-        .id(group.clone())
-        .group(group.clone())
-        .h(px(typography::sidebar_px(SECTION_HEADER_PX)))
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap_1()
-        .text_size(typography::caption())
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(rgb(crate::views::list_secondary_ink()))
-        .px(px(ROW_INSET_PX))
-        .rounded(px(6.))
-        .cursor_pointer()
-        .hover(|style| style.bg(sidebar_hover_fill()))
+    super::header_bar(group, section.title.clone(), section.collapsed)
         .on_click(cx.listener(move |this, _, _, cx| {
             this.sidebar_toggle_section(section_id.clone(), cx);
         }))
@@ -418,8 +404,6 @@ fn section_header<H: SidebarHost>(section: &SidebarSection, cx: &mut Context<H>)
         .on_drop(cx.listener(move |this, dragged: &DraggedSection, _, cx| {
             this.sidebar_reorder_section(dragged.0.clone(), section_id_for_drop.clone(), cx);
         }))
-        .child(section.title.clone())
-        .child(disclosure(section.collapsed, group))
         .into_any_element()
 }
 

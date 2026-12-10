@@ -77,6 +77,7 @@ pub(super) fn render<H: SidebarHost>(
                                             hovered: hovered.as_deref(),
                                             highlighted: highlighted.as_ref(),
                                             live: &live,
+                                            in_team_group: false,
                                         },
                                         cx,
                                     )
@@ -96,9 +97,12 @@ pub(super) fn render<H: SidebarHost>(
 }
 
 /// KB-S2: the Starred section at the top of the list, in both layouts: its
-/// label and the starred conversations still listed, newest activity first.
+/// header and the starred conversations still listed, newest activity first.
 /// `None` when nothing starred is listed, so the section is not drawn.
-/// Grows with its rows up to two fifths of the list, then scrolls.
+/// Open, the rows sit under Chats and each team, as Group by Team groups
+/// them; Starred and each group open and close on click like the list's
+/// section headers. Grows with its rows up to two fifths of the list, then
+/// scrolls.
 pub(super) fn render_starred<H: SidebarHost>(
     sidebar: &SidebarModel,
     avatars: &HashMap<String, SidebarAvatar>,
@@ -107,21 +111,22 @@ pub(super) fn render_starred<H: SidebarHost>(
     scroll: &gpui_kit::ScrollHandle,
     cx: &mut Context<H>,
 ) -> Option<AnyElement> {
+    use crate::models::sidebar_model::{STARRED_COLLAPSE_KEY, StarredItem};
     use gpui_kit::{InteractiveElement, ParentElement, StatefulInteractiveElement, relative};
-    let rows = sidebar
-        .visible_starred_rows(current)
-        .cloned()
-        .collect::<Vec<_>>();
-    if rows.is_empty() {
-        return None;
-    }
+    let listing = sidebar.starred_listing(current)?;
     let ambiguous = sidebar.ambiguous_labels(current);
     let look = RowLook::new(sidebar.style, sidebar.width_px);
     let highlighted = sidebar.highlighted_route.as_ref();
-    let elements = rows
+    let elements = listing
+        .items
         .iter()
-        .map(|recent| {
-            render_row(
+        .map(|item| match item {
+            StarredItem::Group {
+                key,
+                title,
+                collapsed,
+            } => collapsible_header(key.clone(), title.clone(), *collapsed, 0., cx),
+            &StarredItem::Row { recent, in_team } => render_row(
                 recent,
                 &ambiguous,
                 avatars,
@@ -131,9 +136,10 @@ pub(super) fn render_starred<H: SidebarHost>(
                     hovered,
                     highlighted,
                     live: &sidebar.live_previews,
+                    in_team_group: in_team,
                 },
                 cx,
-            )
+            ),
         })
         .collect::<Vec<_>>();
     Some(
@@ -142,7 +148,13 @@ pub(super) fn render_starred<H: SidebarHost>(
             .max_h(relative(0.4))
             .flex()
             .flex_col()
-            .child(super::section_header("Starred"))
+            .child(collapsible_header(
+                STARRED_COLLAPSE_KEY.to_string(),
+                "Starred".to_string(),
+                listing.collapsed,
+                super::FIRST_SECTION_GAP_PX,
+                cx,
+            ))
             .child(
                 gpui_kit::div()
                     .id("sidebar-starred-list")
@@ -157,6 +169,31 @@ pub(super) fn render_starred<H: SidebarHost>(
             )
             .into_any_element(),
     )
+}
+
+/// A header in the Starred section (Starred itself, Chats or a team) that
+/// opens and closes on click, drawn like Group by Team's section headers:
+/// the same label, hover and disclosure arrow. `gap` is the space above it.
+fn collapsible_header<H: SidebarHost>(
+    key: String,
+    title: String,
+    collapsed: bool,
+    gap: f32,
+    cx: &mut Context<H>,
+) -> AnyElement {
+    use gpui_kit::{ParentElement, SharedString, StatefulInteractiveElement, div};
+    let group = SharedString::from(format!("sidebar-starred-header-{key}"));
+    div()
+        .flex_shrink_0()
+        .pt(px(gap))
+        .child(
+            super::header_bar(group, title, collapsed).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    this.sidebar_toggle_starred_group(key.clone(), cx);
+                },
+            )),
+        )
+        .into_any_element()
 }
 
 /// Rows in the Previews style, for the menu bar panel. None reads as the open
@@ -180,6 +217,7 @@ pub(super) fn previews<H: SidebarRowHost>(
                 hovered,
                 highlighted: None,
                 live,
+                in_team_group: false,
             };
             render_row(recent, &ambiguous, avatars, state, cx)
         })
@@ -194,6 +232,9 @@ struct RowState<'a> {
     /// Keyboard highlight, drawn like hover.
     highlighted: Option<&'a Route>,
     live: &'a HashMap<String, PreviewLive>,
+    /// Inside a team's group in Starred: the team is the header, so the row
+    /// names only the channel, as in Group by Team.
+    in_team_group: bool,
 }
 
 fn render_row<H: SidebarRowHost>(
@@ -209,6 +250,7 @@ fn render_row<H: SidebarRowHost>(
         hovered,
         highlighted,
         live,
+        in_team_group,
     } = state;
     let row = &recent.row;
     let selected = &row.route == current;
@@ -218,7 +260,20 @@ fn render_row<H: SidebarRowHost>(
     let is_hovered = hovered == Some(row_id.as_str()) || highlighted == Some(&row.route);
     let colors = RowColors::new(selected, is_hovered, &activity)
         .with_keyboard_focus(highlighted == Some(&row.route) && crate::views::window_is_active());
-    let team_label = recent.team_label(ambiguous).map(str::to_owned);
+    // The grey team name after the title. In a team's group in Starred the
+    // header names the team. In the compact looks, with no team mark in
+    // front, every team channel names its team; otherwise only to tell
+    // same-named channels apart.
+    let team_label = if in_team_group {
+        None
+    } else if matches!(look, RowLook::Compact | RowLook::Channel)
+        && recent.is_channel
+        && !recent.secondary.is_empty()
+    {
+        Some(recent.secondary.clone())
+    } else {
+        recent.team_label(ambiguous).map(str::to_owned)
+    };
     let emphasized = activity.is_unread() && !selected;
     match look {
         RowLook::Previews { compact_time } => {
@@ -258,12 +313,6 @@ fn render_row<H: SidebarRowHost>(
                 }
             };
             let leading = team_logo_link(leading, row, &row_id, cx);
-            // With no team mark in front, every team channel names its team.
-            let team_label = if recent.is_channel && !recent.secondary.is_empty() {
-                Some(recent.secondary.clone())
-            } else {
-                team_label
-            };
             CompactRow {
                 id: row_id,
                 row,

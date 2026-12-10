@@ -26,6 +26,9 @@ pub mod settings_model;
 pub mod sidebar_model;
 pub mod sidebar_preview;
 #[cfg(test)]
+mod starred_groups_tests;
+pub mod starred_listing;
+#[cfg(test)]
 mod starred_tests;
 pub mod thread_pane_model;
 pub mod threads_inbox;
@@ -235,6 +238,7 @@ impl AppModels {
                 width_px: crate::views::sidebar_width_for_style(sidebar_style),
                 live_previews: Default::default(),
                 starred: Default::default(),
+                starred_collapsed: Default::default(),
             },
             conversation: ConversationModel {
                 participant_avatars: Vec::new(),
@@ -513,6 +517,56 @@ impl AppModels {
             .get(&self.sidebar_mode_key())
             .cloned()
             .unwrap_or_default();
+        // Starred's closed groups are saved with the closed sections, and
+        // belong to the account the same way.
+        self.sidebar.starred_collapsed = self
+            .settings
+            .sidebar_collapsed_sections
+            .get(&self.app.active_workspace_id.0)
+            .into_iter()
+            .flatten()
+            .filter(|key| sidebar_model::is_starred_collapse_key(key))
+            .cloned()
+            .collect();
+    }
+
+    /// Opens or closes the Starred section (`key` is
+    /// [`sidebar_model::STARRED_COLLAPSE_KEY`]) or one of its groups, and
+    /// records it for the account. The caller saves the settings.
+    pub fn toggle_starred_group(&mut self, key: &str) {
+        if !sidebar_model::is_starred_collapse_key(key) {
+            return;
+        }
+        let closed = !self.sidebar.starred_collapsed.remove(key);
+        // Only this key changes in what is saved: the sections' own closed
+        // state is left exactly as recorded.
+        let saved = self
+            .settings
+            .sidebar_collapsed_sections
+            .entry(self.app.active_workspace_id.0.clone())
+            .or_default();
+        if closed {
+            self.sidebar.starred_collapsed.insert(key.to_string());
+            saved.insert(key.to_string());
+        } else {
+            saved.remove(key);
+        }
+    }
+
+    /// Records which sections, and which of Starred's groups, are closed for
+    /// the account, as the settings keep them.
+    pub fn record_collapsed_sections(&mut self) {
+        let closed = self
+            .sidebar
+            .sections
+            .iter()
+            .filter(|section| section.collapsed)
+            .map(|section| section.id.0.clone())
+            .chain(self.sidebar.starred_collapsed.iter().cloned())
+            .collect();
+        self.settings
+            .sidebar_collapsed_sections
+            .insert(self.app.active_workspace_id.0.clone(), closed);
     }
 
     /// KB-S2: stars or unstars the conversation at `route` for the signed-in
@@ -1310,7 +1364,17 @@ impl AppModels {
             let conversations = self.sidebar.sections.remove(index);
             self.sidebar.sections.insert(0, conversations);
         }
-        if let Some(collapsed_set) = self.settings.sidebar_collapsed_sections.get(account_key) {
+        // Only once a section header was clicked: Starred's keys alone (a
+        // click in Starred) leave the sections opening by their own default.
+        if let Some(collapsed_set) = self
+            .settings
+            .sidebar_collapsed_sections
+            .get(account_key)
+            .filter(|set| {
+                set.iter()
+                    .any(|key| !sidebar_model::is_starred_collapse_key(key))
+            })
+        {
             for section in &mut self.sidebar.sections {
                 section.collapsed =
                     !section.is_conversations() && collapsed_set.contains(&section.id.0);

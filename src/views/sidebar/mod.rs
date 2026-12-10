@@ -531,6 +531,9 @@ pub trait SidebarHost: SidebarRowHost {
         cx: &mut Context<Self>,
     );
     fn sidebar_toggle_section(&mut self, section_id: SidebarSectionId, cx: &mut Context<Self>);
+    /// Opens or closes the Starred section or one of its groups, by its
+    /// collapse key.
+    fn sidebar_toggle_starred_group(&mut self, key: String, cx: &mut Context<Self>);
     /// Persists the share of Grouped mode's list the conversations take;
     /// `None` sizes them automatically. Does nothing when it is unchanged.
     fn sidebar_save_conversations_share(&mut self, share: Option<f32>, cx: &mut Context<Self>);
@@ -1477,6 +1480,33 @@ pub(super) fn disclosure(collapsed: bool, group: SharedString) -> AnyElement {
             style.opacity(1.).text_color(rgb(text_primary()))
         })
         .into_any_element()
+}
+
+/// A section header that opens and closes: its label, hover fill and
+/// disclosure arrow, under the hover group `group`. Group by Team's section
+/// headers and Starred's headers share it; each adds its own click.
+pub(super) fn header_bar(
+    group: SharedString,
+    title: String,
+    collapsed: bool,
+) -> gpui_kit::Stateful<gpui_kit::Div> {
+    div()
+        .id(group.clone())
+        .group(group.clone())
+        .h(px(typography::sidebar_px(SECTION_HEADER_PX)))
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_1()
+        .text_size(typography::caption())
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(rgb(crate::views::list_secondary_ink()))
+        .px(px(ROW_INSET_PX))
+        .rounded(px(6.))
+        .cursor_pointer()
+        .hover(|style| style.bg(crate::views::sidebar_hover_fill()))
+        .child(title)
+        .child(disclosure(collapsed, group))
 }
 
 /// What an empty list says while "Show unread only" is on, in either layout.

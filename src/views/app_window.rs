@@ -955,6 +955,15 @@ impl SidebarHost for CachedSidebarView {
         });
     }
 
+    fn sidebar_toggle_starred_group(&mut self, key: String, cx: &mut Context<Self>) {
+        let owner = self.owner.clone();
+        cx.defer(move |cx| {
+            let _ = owner.update(cx, |app_window, cx| {
+                app_window.toggle_starred_group_click(key, cx);
+            });
+        });
+    }
+
     fn sidebar_save_conversations_share(&mut self, share: Option<f32>, cx: &mut Context<Self>) {
         let owner = self.owner.clone();
         cx.defer(move |cx| {
@@ -1077,6 +1086,10 @@ impl SidebarHost for AppWindow {
 
     fn sidebar_toggle_section(&mut self, section_id: SidebarSectionId, cx: &mut Context<Self>) {
         self.toggle_sidebar_section_click(section_id, cx);
+    }
+
+    fn sidebar_toggle_starred_group(&mut self, key: String, cx: &mut Context<Self>) {
+        self.toggle_starred_group_click(key, cx);
     }
 
     fn sidebar_reorder_section(
@@ -8634,10 +8647,16 @@ impl AppWindow {
     fn reveal_sidebar_route(&self, route: &Route) {
         use crate::models::sidebar_model::GroupedPosition;
         let sidebar = &self.models.sidebar;
-        // KB-S2: a starred conversation is listed in the Starred section.
+        // KB-S2: a starred conversation is listed in the Starred section,
+        // whose list holds its groups' headers among the rows.
         if let Some(index) = sidebar
-            .visible_starred_rows(&self.models.navigation.current)
-            .position(|recent| &recent.row.route == route)
+            .starred_listing(&self.models.navigation.current)
+            .and_then(|listing| {
+                listing.items.iter().position(|item| {
+                    matches!(item, crate::models::sidebar_model::StarredItem::Row { recent, .. }
+                        if &recent.row.route == route)
+                })
+            })
         {
             self.sidebar_handles.starred.scroll_to_item(index);
             return;
@@ -8711,19 +8730,15 @@ impl AppWindow {
         cx: &mut Context<Self>,
     ) {
         self.models.toggle_sidebar_section(&section_id);
-        let account_key = self.models.app.active_workspace_id.0.clone();
-        let collapsed_set = self
-            .models
-            .sidebar
-            .sections
-            .iter()
-            .filter(|s| s.collapsed)
-            .map(|s| s.id.0.clone())
-            .collect();
-        self.models
-            .settings
-            .sidebar_collapsed_sections
-            .insert(account_key, collapsed_set);
+        // Keeps Starred's closed groups, saved in the same place.
+        self.models.record_collapsed_sections();
+        self.persist_settings();
+        self.refresh(cx);
+    }
+
+    /// Opens or closes the Starred section or one of its groups.
+    pub(crate) fn toggle_starred_group_click(&mut self, key: String, cx: &mut Context<Self>) {
+        self.models.toggle_starred_group(&key);
         self.persist_settings();
         self.refresh(cx);
     }

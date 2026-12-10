@@ -49,7 +49,15 @@ pub struct SidebarModel {
     /// KB-S2: the account's starred conversations, as route keys
     /// ([`Route::label`]). Mirrors the saved setting for the signed-in account.
     pub starred: BTreeSet<String>,
+    /// The Starred section and its groups that are closed, as collapse keys
+    /// ([`STARRED_COLLAPSE_KEY`], [`starred_group_collapse_key`]). Saved with
+    /// the list's closed sections, per account.
+    pub starred_collapsed: BTreeSet<String>,
 }
+
+pub use super::starred_listing::{
+    STARRED_COLLAPSE_KEY, StarredItem, StarredListing, is_starred_collapse_key,
+};
 
 /// Conversation rows may represent people or a simple team's general channel.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -84,7 +92,7 @@ impl SidebarSection {
     pub fn visible_rows<'a>(&'a self, current: &'a Route) -> impl Iterator<Item = &'a SidebarRow> {
         self.rows
             .iter()
-            .filter(move |row| !self.collapsed || row.is_unread() || &row.route == current)
+            .filter(move |row| !self.collapsed || row.stays_listed_when_closed(current))
     }
 }
 
@@ -94,6 +102,13 @@ impl SidebarRow {
     pub fn is_unread(&self) -> bool {
         let direct = matches!(self.route, Route::DirectMessage { .. });
         self.mention_count > 0 || (self.unread_count > 0 && (direct || !self.muted))
+    }
+
+    /// Whether a closed section or group still lists this row while
+    /// `current` is open: when unread or open, so closing never hides news
+    /// or the selection.
+    pub fn stays_listed_when_closed(&self, current: &Route) -> bool {
+        self.is_unread() || &self.route == current
     }
 
     pub fn full_label(&self) -> String {
@@ -266,6 +281,16 @@ impl SidebarModel {
         })
     }
 
+    /// The Starred section while `current` is open; `None` when nothing
+    /// starred is listed, so the section is not drawn. Open, its rows sit
+    /// under Chats, then each team in the sections' own order, as Group by
+    /// Team lists them; a group with nothing starred is left out. A closed
+    /// Starred or group still lists its unread rows and the open one, as
+    /// closed teams do.
+    pub fn starred_listing<'a>(&'a self, current: &'a Route) -> Option<StarredListing<'a>> {
+        super::starred_listing::starred_listing(self, current)
+    }
+
     /// Channel names (lowercase) that need their team shown to tell rows
     /// apart while `current` is open. In Recent, across the Starred section
     /// and the rest together, as one list. In Grouped, a starred channel has
@@ -350,7 +375,12 @@ impl SidebarModel {
     /// in the layout on screen (Recent or Grouped): the Starred section
     /// (KB-S2) first, then the rest.
     pub fn listed_rows<'a>(&'a self, current: &'a Route) -> Vec<&'a SidebarRow> {
-        let starred = self.visible_starred_rows(current).map(|recent| &recent.row);
+        let starred = self
+            .starred_listing(current)
+            .map(|listing| listing.rows().collect::<Vec<_>>())
+            .unwrap_or_default()
+            .into_iter()
+            .map(|recent| &recent.row);
         match self.mode {
             super::settings_model::SidebarMode::Recent => starred
                 .chain(self.visible_recent_rows(current).map(|recent| &recent.row))
@@ -489,6 +519,7 @@ mod tests {
             width_px: 236.,
             live_previews: HashMap::new(),
             starred: BTreeSet::new(),
+            starred_collapsed: BTreeSet::new(),
         }
     }
 
