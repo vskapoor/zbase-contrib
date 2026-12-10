@@ -372,3 +372,121 @@ fn each_kind_of_unreadable_file_gets_plain_words_naming_no_file() {
         assert!(!error.contains("made-up plan"));
     }
 }
+
+const MADE_UP_FILE: &str = "/made-up/Downloads/made-up plan.pdf";
+
+#[test]
+fn a_copy_that_stops_reading_shows_plain_words() {
+    assert_eq!(
+        copy_failure_words(io::ErrorKind::TimedOut),
+        FILE_STOPPED_READING
+    );
+}
+
+#[test]
+fn a_copy_that_stops_reading_is_given_up_and_cleaned_up_if_it_ever_ends() {
+    let (release, wait) = mpsc::channel::<()>();
+    let (discarded, was_discarded) = mpsc::channel();
+    let started = std::time::Instant::now();
+    let result = copy_within_stall_limit(
+        PathBuf::from(MADE_UP_FILE),
+        Duration::from_millis(100),
+        move |_, _| {
+            // A stalled drive: no byte arrives until the test lets it go.
+            let _ = wait.recv();
+            Ok(PathBuf::from("/made-up/copy"))
+        },
+        move |copy| {
+            let _ = discarded.send(copy.to_path_buf());
+        },
+    );
+    assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
+    assert!(started.elapsed() < Duration::from_secs(5));
+    release.send(()).unwrap();
+    assert_eq!(
+        was_discarded.recv_timeout(Duration::from_secs(10)).unwrap(),
+        PathBuf::from("/made-up/copy")
+    );
+}
+
+#[test]
+fn a_slow_copy_that_keeps_reading_is_never_cut_short() {
+    let result = copy_within_stall_limit(
+        PathBuf::from(MADE_UP_FILE),
+        Duration::from_millis(500),
+        |_, copied| {
+            // Longer than the limit in all, with a little progress far more often than it.
+            for _ in 0..40 {
+                std::thread::sleep(Duration::from_millis(20));
+                copied.fetch_add(1, Ordering::Relaxed);
+            }
+            Ok(PathBuf::from("/made-up/copy"))
+        },
+        |_| {},
+    );
+    assert_eq!(result.unwrap(), PathBuf::from("/made-up/copy"));
+}
+
+#[test]
+fn a_stalled_copy_frees_the_queue_for_the_next_file() {
+    let mut queue = AttachmentQueue::default();
+    let (events, received) = mpsc::channel();
+    let pending = Arc::new(Mutex::new(PendingOutboxSends::default()));
+    let (_never, stalled) = mpsc::channel::<()>();
+    let stalled = Arc::new(Mutex::new(stalled));
+    let send = move |request: AttachmentSendRequest| {
+        let stalled = Arc::clone(&stalled);
+        let stalls = request.op_id.0 == "stalled";
+        send_with(
+            request,
+            &pending,
+            |source| {
+                copy_within_stall_limit(
+                    source.to_path_buf(),
+                    Duration::from_millis(100),
+                    move |source, _| {
+                        if stalls {
+                            let _ = stalled.lock().unwrap().recv();
+                        }
+                        Ok(source.to_path_buf())
+                    },
+                    |_| {},
+                )
+            },
+            |_, _| Err(io::Error::other("made-up result")),
+        )
+    };
+    queue.enqueue_with(queued("stalled"), events.clone(), send.clone());
+    queue.enqueue_with(queued("next"), events, send);
+    let first = received.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert_eq!(
+        failed_op(&first),
+        ("stalled".to_string(), FILE_STOPPED_READING.to_string())
+    );
+    let second = received.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert_eq!(failed_op(&second).0, "next");
+}
+
+#[test]
+fn a_crash_while_sends_were_held_does_not_break_a_later_file_send() {
+    let pending = Arc::new(Mutex::new(PendingOutboxSends::default()));
+    let held = Arc::clone(&pending);
+    let _ = std::thread::spawn(move || {
+        let _guard = held.lock().unwrap();
+        panic!("made-up crash while the sends were held");
+    })
+    .join();
+    assert!(pending.is_poisoned());
+    let events = send_with(
+        request(Path::new(MADE_UP_FILE)),
+        &pending,
+        |source| Ok(source.to_path_buf()),
+        |_, _| Ok(accepted("bb02")),
+    );
+    assert!(events.is_empty(), "followed as usual: {events:?}");
+    assert!(
+        PendingOutboxSends::lock(&pending)
+            .confirm("bb02".into(), &sent_message())
+            .is_some()
+    );
+}

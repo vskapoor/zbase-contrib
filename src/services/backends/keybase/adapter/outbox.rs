@@ -4,7 +4,10 @@ use super::{
     stamp_local_attachment_path,
 };
 use rmpv::Value;
-use std::collections::{HashMap, VecDeque};
+use std::{
+    collections::{HashMap, VecDeque},
+    sync::{Mutex, MutexGuard, PoisonError},
+};
 
 /// What the person sees when Keybase gives up on a send after accepting it.
 pub(super) const KEYBASE_GAVE_UP: &str = "Keybase couldn't send this.";
@@ -26,6 +29,13 @@ fn settle(meta: &PendingSendMeta) {
 }
 
 impl PendingOutboxSends {
+    /// The sends being followed, even after a crash while they were held: every change here
+    /// is a single insert or removal, so what a crash leaves is still usable, and refusing it
+    /// would fail every later send.
+    pub fn lock(sends: &Mutex<Self>) -> MutexGuard<'_, Self> {
+        sends.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// Keybase marked this outbox send as failed for good. Returns the failure for a send of
     /// this client; one not yet acknowledged is remembered for when it is.
     pub fn fail(&mut self, id: String) -> Option<BackendEvent> {
