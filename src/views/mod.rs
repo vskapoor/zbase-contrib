@@ -817,7 +817,21 @@ pub fn starred_band_bg() -> u32 {
 /// the dark theme (4.2:1), so a lighter one; in light, a deeper one, which
 /// also fixes the list red's 3.8:1 on the band.
 pub fn starred_band_danger() -> u32 {
+    sidebar_danger()
+}
+
+/// "Not sent" red on sidebar rows other than the open one, on the list and on
+/// Starred's band. The app's red misses AA there (light list about 3.8:1, dark
+/// hover about 4.2:1), so the sidebar takes a deeper red in light and a softer
+/// one in dark.
+pub fn sidebar_danger() -> u32 {
     if is_dark_theme() { 0xff7a88 } else { 0xb4152a }
+}
+
+/// Words and fill of the "Not sent" chip on the open list row: white on the
+/// attention red, which reads at AA whatever the row's fill.
+pub fn not_sent_chip_colors() -> (u32, u32) {
+    (0xffffff, attention_bg())
 }
 
 /// The "Draft:" orange on Starred's band: the accent in dark; in light the
@@ -2144,6 +2158,42 @@ mod highlight_color_tests {
                     );
                 }
                 assert_ne!(inline_code_background(), mention_soft());
+            });
+        }
+    }
+
+    /// "Not sent" on the open row: the chip's words read at AA on its fill,
+    /// in both themes, whether the window is in front or not.
+    #[test]
+    fn the_not_sent_chip_meets_aa_in_both_themes() {
+        for theme in [ThemeVariant::Light, ThemeVariant::Dark] {
+            with_theme(theme, || {
+                let (ink, fill) = not_sent_chip_colors();
+                assert!(
+                    contrast(ink, fill) >= 4.5,
+                    "{theme:?}: {ink:06x} on {fill:06x}"
+                );
+                // Every other row keeps the red words: readable on the list
+                // and on its hover fill (the band has its own red, tested above).
+                let list = sidebar_bg();
+                let hovered = composite(sidebar_hover_fill(), list);
+                for fill in [list, hovered] {
+                    assert!(
+                        contrast(sidebar_danger(), fill) >= 4.5,
+                        "{theme:?}: list red on {fill:06x}"
+                    );
+                }
+                // The chip's outline is the open row's own text colour, so the
+                // chip stands apart from the row (3:1, non-text) on every fill.
+                for active in [true, false] {
+                    with_window_active(active, || {
+                        let open = sidebar_selected_bg();
+                        assert!(
+                            contrast(sidebar_selected_fg(), open) >= 3.0,
+                            "{theme:?} active {active}"
+                        );
+                    });
+                }
             });
         }
     }

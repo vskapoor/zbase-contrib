@@ -14,7 +14,7 @@ use crate::{
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, Context, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, div, px, svg,
+    SharedString, StatefulInteractiveElement, Styled, div, px, rgb, svg,
 };
 
 /// Two text lines of 18 and 16px, 1px apart, centered beside the 32px lead.
@@ -66,7 +66,7 @@ impl PreviewRow<'_> {
             } else {
                 sidebar_time_label
             });
-        let (preview_line, italic) = preview_line(row, live, colors, unread);
+        let (preview_line, italic) = preview_line(row, live, colors, unread, selected);
         let hover_id = id.clone();
         let route: Route = row.route.clone();
         div()
@@ -151,13 +151,17 @@ impl PreviewRow<'_> {
                                     .line_height(typography::font_px(PREVIEW_LINE_PX))
                                     .when(italic, |line| line.italic())
                                     .when(matches!(live, Some(PreviewLive::NotSent)), |line| {
-                                        line.child(
-                                            svg()
-                                                .path("assets/icons/alert-triangle.svg")
-                                                .size(px(12.))
-                                                .flex_shrink_0()
-                                                .text_color(colors.danger),
-                                        )
+                                        if selected {
+                                            line.child(not_sent_chip(colors.primary))
+                                        } else {
+                                            line.child(
+                                                svg()
+                                                    .path(NOT_SENT_ICON)
+                                                    .size(px(12.))
+                                                    .flex_shrink_0()
+                                                    .text_color(colors.danger),
+                                            )
+                                        }
                                     })
                                     .child(div().flex_1().min_w(px(0.)).children(preview_line)),
                             )
@@ -170,13 +174,52 @@ impl PreviewRow<'_> {
     }
 }
 
+const NOT_SENT_ICON: &str = "assets/icons/alert-triangle.svg";
+/// Found by tests through `debug_bounds`.
+pub(super) const NOT_SENT_CHIP_SELECTOR: &str = "sidebar-not-sent-chip";
+
+/// "Not sent" on the open row. No red reads on its orange fill (or the
+/// grey one behind other windows), so the failure is a small red chip with
+/// white words and the warning mark: AA on any fill, still plainly an error.
+/// Its outline is the row's own text colour (`outline`), so the chip stands
+/// apart even where its red is close to the row's fill.
+fn not_sent_chip(outline: Hsla) -> AnyElement {
+    let (ink, fill) = crate::views::not_sent_chip_colors();
+    div()
+        .debug_selector(|| NOT_SENT_CHIP_SELECTOR.into())
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .gap(px(3.))
+        .px(px(5.))
+        .rounded(px(4.))
+        .border_1()
+        .border_color(outline)
+        // Words 2px shorter than the line, inside a 1px outline: the chip is
+        // the line's height (within half a pixel at the smallest text size).
+        .line_height(typography::font_px(PREVIEW_LINE_PX - 2.))
+        .bg(rgb(fill))
+        .text_color(rgb(ink))
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(
+            svg()
+                .path(NOT_SENT_ICON)
+                .size(px(11.))
+                .flex_shrink_0()
+                .text_color(rgb(ink)),
+        )
+        .child("Not sent")
+        .into_any_element()
+}
+
 /// The second line and whether it is set in italics (typing). Live states
-/// replace the newest message.
+/// replace the newest message; on the open row "Not sent" is a chip instead.
 fn preview_line(
     row: &SidebarRow,
     live: Option<&PreviewLive>,
     colors: &RowColors,
     unread: bool,
+    selected: bool,
 ) -> (Option<TruncatedLine>, bool) {
     let segment = |text: String, color: Hsla, weight: FontWeight| Segment {
         text,
@@ -199,6 +242,7 @@ fn preview_line(
             ])),
             false,
         ),
+        Some(PreviewLive::NotSent) if selected => (None, false),
         Some(PreviewLive::NotSent) => (
             Some(TruncatedLine::new(vec![segment(
                 "Not sent".to_string(),

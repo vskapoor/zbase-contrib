@@ -100,6 +100,13 @@ pub enum UiAction {
     DiscardFailedMessage {
         message_id: MessageId,
     },
+    /// Slackbase: sends a failed message again, as typed and where it was
+    /// sent (its conversation, or its thread while that thread is open), file
+    /// included. The failed copy is removed only once the resend has started;
+    /// otherwise it stays "Not sent" (see `reducer::failed_message_retry`).
+    RetryFailedMessage {
+        message_id: MessageId,
+    },
     EditMessage {
         conversation_id: ConversationId,
         message_id: MessageId,

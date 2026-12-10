@@ -7,10 +7,10 @@ mod layout;
 mod team_details;
 mod top_bar;
 pub(crate) use top_bar::search_field_width;
+mod send_retry;
 mod unread_jump;
 mod update_notes;
 mod updates;
-mod upload_retry;
 use super::pane_width::{PaneStep, PaneWidthChoice};
 use super::pane_window::{PaneWindowSizing, left_shift_for_width};
 use crate::domain::desktop_notification::{Attention, DesktopNotification};
@@ -109,6 +109,7 @@ use gpui_kit::{
     StatefulInteractiveElement, StyleRefinement, Styled, Subscription, WeakEntity, Window, canvas,
     div, px, rgb,
 };
+use send_retry::retry_outcome_words;
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     env,
@@ -3952,6 +3953,14 @@ impl AppWindow {
                 );
                 self.sidebar_failed_sends
                     .insert(ConversationId::new(demo::DEMO_RELEASES_ID), i64::MAX);
+                // The open conversation too: its newest message is one of mine
+                // that did not send, so "Not sent" shows on the open row as well.
+                let newest_failed = demo::demo_send_state_messages().pop().map(|mut message| {
+                    message.send_state = crate::domain::message::MessageSendState::Failed;
+                    BackendEvent::MessageUpserted(message)
+                });
+                self.apply_backend_events_inline(newest_failed.into_iter().collect());
+                self.scroll_timeline_list_to_bottom();
                 self.refresh(cx);
             }
             DemoScene::IdentityMenu | DemoScene::OrderMenu => {
@@ -9911,69 +9920,18 @@ impl AppWindow {
         message_id: MessageId,
         cx: &mut Context<Self>,
     ) {
-        let retry_text = self.models.timeline.rows.iter().find_map(|row| match row {
-            crate::models::timeline_model::TimelineRow::Message(message_row)
-                if message_row.message.id == message_id =>
-            {
-                let text = message_row
-                    .message
-                    .fragments
-                    .iter()
-                    .filter_map(|fragment| match fragment {
-                        MessageFragment::Text(value)
-                        | MessageFragment::InlineCode(value)
-                        | MessageFragment::Code { text: value, .. }
-                        | MessageFragment::Quote(value) => Some(value.as_str()),
-                        _ => None,
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                Some(text.trim().to_string())
-            }
-            _ => None,
-        });
-        if let Some(retry) = self.failed_attachment_retry(&message_id) {
-            // The resend replaces the failed copy rather than sitting beside it.
-            self.dispatch_ui_action(UiAction::DiscardFailedMessage {
-                message_id: message_id.clone(),
-            });
-            self.dispatch_ui_action(retry);
-            self.refresh(cx);
-            return;
-        }
-        if let Some(refusal) = self.file_retry_refusal(&message_id) {
-            // A message with a file never falls back to posting its caption alone; the row
-            // stays (a file reply can be sent again from its open thread).
-            if let Some(words) = refusal.words() {
-                self.models.push_toast(words, None);
-                self.refresh(cx);
-            }
-            return;
-        }
-        let Some(retry_text) = retry_text.filter(|text| !text.is_empty()) else {
-            return;
-        };
-        // The resend replaces the failed copy rather than sitting beside it.
-        self.dispatch_ui_action(UiAction::DiscardFailedMessage {
+        // The store works out the resend from its own copy and removes the failed
+        // one only once the resend has started; the composer and any draft in it
+        // are left alone. A message still "Not sent" afterwards says why.
+        let was_failed =
+            crate::state::reducer::is_still_failed(self.app_store.snapshot(), &message_id);
+        self.dispatch_ui_action(UiAction::RetryFailedMessage {
             message_id: message_id.clone(),
         });
-        let draft_key = DraftKey::Conversation(self.models.composer.conversation_id.clone());
-        self.models.composer.mode = ComposerMode::Compose;
-        self.models.composer.draft_text = retry_text.clone();
-        self.composer_input
-            .update(cx, |input, cx| input.set_text(retry_text.clone(), cx));
-        self.dispatch_ui_action(UiAction::UpdateDraft {
-            key: draft_key.clone(),
-            text: retry_text,
-        });
-        self.dispatch_ui_action(UiAction::SendMessage { key: draft_key });
-        let (dispatch, pending) = self.models.send_composer_message();
-        if matches!(dispatch, SendDispatch::NotSent) {
-            return;
-        }
-        self.sync_inputs_from_models(cx);
-        if let Some(pending) = pending {
-            self.schedule_pending_send(pending, cx);
+        if was_failed
+            && let Some(words) = retry_outcome_words(self.app_store.snapshot(), &message_id)
+        {
+            self.models.push_toast(words, None);
         }
         self.refresh(cx);
     }

@@ -220,7 +220,7 @@ impl RowColors {
             raised: false,
             keyboard: false,
             selected: false,
-            danger: rgb(crate::views::danger()).into(),
+            danger: rgb(crate::views::sidebar_danger()).into(),
             draft: rgb(crate::views::accent()).into(),
         }
     }
@@ -1624,7 +1624,7 @@ mod tests {
                         RowColors::new(false, hovered, &read).on_starred_band(false, false);
                     let plain = RowColors::new(false, hovered, &read);
                     assert_eq!(listed.surface, plain.surface);
-                    assert_eq!(hsla_to_rgb(listed.danger), crate::views::danger());
+                    assert_eq!(hsla_to_rgb(listed.danger), crate::views::sidebar_danger());
                     assert_eq!(hsla_to_rgb(listed.draft), crate::views::accent());
                 }
                 let open = RowColors::new(true, false, &read);

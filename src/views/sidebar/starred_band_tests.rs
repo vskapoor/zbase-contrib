@@ -137,6 +137,57 @@ impl SidebarHost for BandHost {
     }
 }
 
+fn chip(cx: &mut VisualTestContext) -> Option<Bounds<Pixels>> {
+    cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+    });
+    cx.debug_bounds(preview_row::NOT_SENT_CHIP_SELECTOR)
+}
+
+/// A failed send on the open row shows "Not sent" as the red chip (white
+/// words read on any fill); on any other row it stays red words, and with
+/// no failed send there is no chip.
+#[gpui_kit::test]
+fn a_failed_send_on_the_open_row_is_a_chip(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (host, cx) = cx.add_window_view(|_, _| BandHost {
+        models: models(),
+        scroll: gpui_kit::ScrollHandle::new(),
+    });
+    host.update(cx, |host, cx| {
+        host.models.sidebar.style = SidebarStyle::Previews;
+        host.models.sidebar.width_px = 320.;
+        for id in ["ops", "general"] {
+            let route = route(&host.models, id);
+            host.models.set_starred(&route, true);
+        }
+        host.models.navigation.current = route(&host.models, "ops");
+        cx.notify();
+    });
+    assert!(chip(cx).is_none(), "nothing failed");
+
+    host.update(cx, |host, cx| {
+        host.models.sidebar.live_previews.insert(
+            "ops".into(),
+            crate::models::sidebar_preview::PreviewLive::NotSent,
+        );
+        cx.notify();
+    });
+    let shown = chip(cx).expect("failed send on the open row");
+    assert!(
+        // The preview line is 17px at the default text size, as in tests.
+        shown.size.height <= gpui_kit::px(17.),
+        "the chip fits its line: {:?}",
+        shown.size.height
+    );
+
+    host.update(cx, |host, cx| {
+        host.models.navigation.current = route(&host.models, "general");
+        cx.notify();
+    });
+    assert!(chip(cx).is_none(), "the failed row is no longer open");
+}
+
 fn band(cx: &mut VisualTestContext) -> Option<Bounds<Pixels>> {
     cx.update(|window, cx| {
         window.draw(cx).clear(cx);

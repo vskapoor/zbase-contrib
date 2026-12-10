@@ -1,8 +1,17 @@
 mod channel_membership;
+mod failed_retry;
 mod pins;
 mod team_details;
 
+use failed_retry::{FailedResend, failed_message_retry};
+pub(crate) use failed_retry::{RETRY_DID_NOT_START, RetryRefusal, is_still_failed};
 pub use pins::can_pin_in;
+
+/// Why Retry on this message would not send it, if it would not; for the
+/// words shown after a Retry that left the message "Not sent".
+pub(crate) fn retry_refusal(state: &UiState, message_id: &MessageId) -> Option<RetryRefusal> {
+    failed_message_retry(state, message_id).err()
+}
 
 use crate::domain::{
     affinity::Affinity,
@@ -491,79 +500,34 @@ fn reduce_ui_action(state: &mut UiState, action: UiAction) -> ReducerOutput {
                 return ReducerOutput::default();
             };
             let draft_text = draft.text.clone();
-            if draft_text.trim().is_empty() {
-                return ReducerOutput::default();
-            }
-
-            match key.clone() {
-                DraftKey::Conversation(conversation_id) => {
-                    let client_message_id = next_client_message_id(state);
-                    let op_id = next_op_id(state, "send");
-                    add_pending_message_to_state(
-                        state,
-                        &conversation_id,
-                        &draft_text,
-                        Vec::new(),
-                        None,
-                        &client_message_id,
-                    );
-                    ReducerOutput {
-                        effects: vec![Effect::Backend(BackendCommand::SendMessage {
-                            op_id,
-                            draft_key: key,
-                            conversation_id,
-                            client_message_id,
-                            text: draft_text,
-                            attachments: Vec::new(),
-                            reply_to: None,
-                        })],
-                    }
-                }
-                DraftKey::Thread {
-                    conversation_id,
-                    root_id,
-                } => {
-                    // G3 (F5): send only into the thread that is open on screen,
-                    // in its own conversation. Otherwise send nothing and keep
-                    // the draft: the reply would go to the wrong place.
-                    if state.timeline.conversation_id.as_ref() != Some(&conversation_id)
-                        || state.thread.root_message_id.as_ref() != Some(&root_id)
-                    {
-                        return ReducerOutput::default();
-                    }
-                    let reply_to = state
-                        .thread
-                        .replies
-                        .last()
-                        .map(|message| message.id.clone())
-                        .unwrap_or_else(|| root_id.clone());
-                    let client_message_id = next_client_message_id(state);
-                    let op_id = next_op_id(state, "send");
-                    add_pending_message_to_state(
-                        state,
-                        &conversation_id,
-                        &draft_text,
-                        Vec::new(),
-                        Some(root_id.clone()),
-                        &client_message_id,
-                    );
-                    ReducerOutput {
-                        effects: vec![Effect::Backend(BackendCommand::SendMessage {
-                            op_id,
-                            draft_key: key,
-                            conversation_id,
-                            client_message_id,
-                            text: draft_text,
-                            attachments: Vec::new(),
-                            reply_to: Some(reply_to),
-                        })],
-                    }
-                }
-            }
+            start_text_send(state, key, draft_text).unwrap_or_default()
         }
         UiAction::DiscardFailedMessage { message_id } => {
             discard_failed_message(state, &message_id);
             ReducerOutput::default()
+        }
+        UiAction::RetryFailedMessage { message_id } => {
+            let Ok(resend) = failed_message_retry(state, &message_id) else {
+                return ReducerOutput::default();
+            };
+            let started = match resend {
+                FailedResend::Text { key, text } => start_text_send(state, key, text),
+                FailedResend::File {
+                    key,
+                    local_path,
+                    filename,
+                    caption,
+                } => start_attachment_send(state, key, local_path, filename, caption),
+            };
+            // The failed copy goes only once its resend has started; if it
+            // could not start, it stays "Not sent" to try again or delete.
+            match started {
+                Some(output) => {
+                    discard_failed_message(state, &message_id);
+                    output
+                }
+                None => ReducerOutput::default(),
+            }
         }
         UiAction::EditMessage {
             conversation_id,
@@ -601,95 +565,7 @@ fn reduce_ui_action(state: &mut UiState, action: UiAction) -> ReducerOutput {
             local_path,
             filename,
             caption,
-        } => {
-            let local_path = local_path.trim().to_string();
-            if local_path.is_empty() {
-                return ReducerOutput::default();
-            }
-
-            let filename = filename.trim().to_string();
-            let filename_fallback = if filename.is_empty() {
-                "attachment".to_string()
-            } else {
-                filename
-            };
-            let caption = caption.trim().to_string();
-            let pending_attachment_kind = attachment_kind_from_path(Path::new(&local_path));
-            let pending_attachment_source = AttachmentSource::LocalPath(local_path.clone());
-            let pending_attachment_preview =
-                matches!(pending_attachment_kind, AttachmentKind::Image).then(|| {
-                    AttachmentPreview {
-                        source: pending_attachment_source.clone(),
-                        width: None,
-                        height: None,
-                    }
-                });
-            let pending_attachment = AttachmentSummary {
-                name: filename_fallback.clone(),
-                kind: pending_attachment_kind,
-                preview: pending_attachment_preview,
-                source: Some(pending_attachment_source),
-                ..AttachmentSummary::default()
-            };
-
-            match key.clone() {
-                DraftKey::Conversation(conversation_id) => {
-                    let client_message_id = next_client_message_id(state);
-                    let op_id = next_op_id(state, "send-attachment");
-                    add_pending_message_to_state(
-                        state,
-                        &conversation_id,
-                        &caption,
-                        vec![pending_attachment.clone()],
-                        None,
-                        &client_message_id,
-                    );
-                    ReducerOutput {
-                        effects: vec![Effect::Backend(BackendCommand::SendAttachment {
-                            op_id,
-                            draft_key: key,
-                            conversation_id,
-                            client_message_id,
-                            local_path: local_path.clone(),
-                            filename: filename_fallback.clone(),
-                            caption: caption.clone(),
-                        })],
-                    }
-                }
-                DraftKey::Thread {
-                    conversation_id,
-                    root_id,
-                } => {
-                    // G3 (F5): as for text, only into the thread open on screen.
-                    if state.timeline.conversation_id.as_ref() != Some(&conversation_id)
-                        || state.thread.root_message_id.as_ref() != Some(&root_id)
-                    {
-                        return ReducerOutput::default();
-                    }
-                    let client_message_id = next_client_message_id(state);
-                    let op_id = next_op_id(state, "send-attachment");
-                    add_pending_message_to_state(
-                        state,
-                        &conversation_id,
-                        &caption,
-                        vec![pending_attachment.clone()],
-                        Some(root_id),
-                        &client_message_id,
-                    );
-                    ReducerOutput {
-                        effects: vec![Effect::Backend(BackendCommand::SendAttachment {
-                            op_id,
-                            draft_key: key,
-                            conversation_id,
-                            client_message_id,
-                            local_path,
-                            filename: filename_fallback,
-                            caption,
-                        })],
-                    }
-                }
-            }
-        }
+        } => start_attachment_send(state, key, local_path, filename, caption).unwrap_or_default(),
         UiAction::ReactToMessage {
             conversation_id,
             message_id,
@@ -3097,6 +2973,136 @@ fn merge_pending_message_attachment_sources(
             server_attachment.waveform = pending_attachment.waveform.clone();
         }
     }
+}
+
+/// Starts sending text: the pending row and the backend command. `None` when
+/// nothing was started (no words, or a thread reply whose thread is not the
+/// one open on screen).
+fn start_text_send(state: &mut UiState, key: DraftKey, text: String) -> Option<ReducerOutput> {
+    if text.trim().is_empty() {
+        return None;
+    }
+    let (conversation_id, reply_to, thread_root) = match key.clone() {
+        DraftKey::Conversation(conversation_id) => (conversation_id, None, None),
+        DraftKey::Thread {
+            conversation_id,
+            root_id,
+        } => {
+            // G3 (F5): send only into the thread that is open on screen,
+            // in its own conversation. Otherwise send nothing and keep
+            // the draft: the reply would go to the wrong place.
+            if state.timeline.conversation_id.as_ref() != Some(&conversation_id)
+                || state.thread.root_message_id.as_ref() != Some(&root_id)
+            {
+                return None;
+            }
+            // The newest reply Keybase knows: one still on this machine only
+            // (pending, or the failed copy being retried) has no Keybase id.
+            let reply_to = state
+                .thread
+                .replies
+                .iter()
+                .rev()
+                .find(|message| !message.id.0.starts_with("local:"))
+                .map(|message| message.id.clone())
+                .unwrap_or_else(|| root_id.clone());
+            (conversation_id, Some(reply_to), Some(root_id))
+        }
+    };
+    let client_message_id = next_client_message_id(state);
+    let op_id = next_op_id(state, "send");
+    add_pending_message_to_state(
+        state,
+        &conversation_id,
+        &text,
+        Vec::new(),
+        thread_root,
+        &client_message_id,
+    );
+    Some(ReducerOutput {
+        effects: vec![Effect::Backend(BackendCommand::SendMessage {
+            op_id,
+            draft_key: key,
+            conversation_id,
+            client_message_id,
+            text,
+            attachments: Vec::new(),
+            reply_to,
+        })],
+    })
+}
+
+/// Starts sending a file: the pending row and the backend command. `None`
+/// when nothing was started (no path, or a thread reply whose thread is not
+/// the one open on screen).
+fn start_attachment_send(
+    state: &mut UiState,
+    key: DraftKey,
+    local_path: String,
+    filename: String,
+    caption: String,
+) -> Option<ReducerOutput> {
+    let local_path = local_path.trim().to_string();
+    if local_path.is_empty() {
+        return None;
+    }
+    let filename = filename.trim().to_string();
+    let filename = if filename.is_empty() {
+        "attachment".to_string()
+    } else {
+        filename
+    };
+    let caption = caption.trim().to_string();
+    let (conversation_id, thread_root) = match key.clone() {
+        DraftKey::Conversation(conversation_id) => (conversation_id, None),
+        DraftKey::Thread {
+            conversation_id,
+            root_id,
+        } => {
+            // G3 (F5): as for text, only into the thread open on screen.
+            if state.timeline.conversation_id.as_ref() != Some(&conversation_id)
+                || state.thread.root_message_id.as_ref() != Some(&root_id)
+            {
+                return None;
+            }
+            (conversation_id, Some(root_id))
+        }
+    };
+    let kind = attachment_kind_from_path(Path::new(&local_path));
+    let source = AttachmentSource::LocalPath(local_path.clone());
+    let preview = matches!(kind, AttachmentKind::Image).then(|| AttachmentPreview {
+        source: source.clone(),
+        width: None,
+        height: None,
+    });
+    let pending_attachment = AttachmentSummary {
+        name: filename.clone(),
+        kind,
+        preview,
+        source: Some(source),
+        ..AttachmentSummary::default()
+    };
+    let client_message_id = next_client_message_id(state);
+    let op_id = next_op_id(state, "send-attachment");
+    add_pending_message_to_state(
+        state,
+        &conversation_id,
+        &caption,
+        vec![pending_attachment],
+        thread_root,
+        &client_message_id,
+    );
+    Some(ReducerOutput {
+        effects: vec![Effect::Backend(BackendCommand::SendAttachment {
+            op_id,
+            draft_key: key,
+            conversation_id,
+            client_message_id,
+            local_path,
+            filename,
+            caption,
+        })],
+    })
 }
 
 fn discard_failed_message(state: &mut UiState, message_id: &MessageId) {
