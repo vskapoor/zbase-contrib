@@ -1267,6 +1267,7 @@ pub(crate) fn selected_icon(path: &'static str) -> &'static str {
         "assets/icons/arrow-down-circle.svg" => "assets/icons/arrow-down-circle-fill.svg",
         "assets/icons/thread.svg" => "assets/icons/thread-fill.svg",
         "assets/icons/bookmark.svg" => "assets/icons/bookmark-fill.svg",
+        "assets/icons/funnel.svg" => "assets/icons/funnel-fill.svg",
         other => other,
     }
 }

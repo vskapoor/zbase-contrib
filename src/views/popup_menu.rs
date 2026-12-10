@@ -135,6 +135,9 @@ pub fn popup_menu_highlighted(
                     item_index += 1;
                     div()
                         .id(SharedString::from(format!("{id}-item-{index}")))
+                        // Found by tests through `debug_bounds`; nothing in
+                        // release builds.
+                        .debug_selector(move || format!("{id}-item-{index}"))
                         .when(keyboard_on, |item| {
                             item.bg(tint(text_primary(), 0.08))
                                 .shadow(vec![crate::views::focus_ring_inset()])

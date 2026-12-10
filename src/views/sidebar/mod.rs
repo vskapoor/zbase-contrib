@@ -1,4 +1,6 @@
 use crate::views::typography;
+#[cfg(test)]
+mod funnel_tests;
 mod grouped;
 mod preview_row;
 mod recent;
@@ -70,6 +72,46 @@ pub(super) const SIDEBAR_PADDING_PX: f32 = 8.;
 /// Slackbase: the compose button's pencil on a square (Phosphor's
 /// "note pencil").
 pub const COMPOSE_ICON: &str = "assets/icons/note-pencil.svg";
+/// The Unread/All toggle: Phosphor's funnel, outline while off; its fill twin
+/// (through `selected_icon`) while on.
+pub const FUNNEL_ICON: &str = "assets/icons/funnel.svg";
+
+/// The list head's square buttons (the funnel and compose): one size and
+/// shape (32x30, 8 px radius, bordered), Tab focus with its ring. Each adds
+/// its own colors, tooltip, click and icon.
+fn list_head_square(
+    id: &'static str,
+    layout_focus: &LayoutFocus,
+    control: LayoutControl,
+    focused: bool,
+) -> gpui_kit::Stateful<gpui_kit::Div> {
+    div()
+        .id(id)
+        .track_focus(layout_focus.handle(control))
+        .key_context(LAYOUT_CONTROL_CONTEXT)
+        .map(keep_focus_on_click)
+        .w(px(32.))
+        .h(px(30.))
+        .flex_shrink_0()
+        .rounded(px(8.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .border_1()
+        .cursor_pointer()
+        .when(focused, |button| {
+            button.shadow(vec![crate::views::focus_ring()])
+        })
+}
+
+/// The funnel's tooltip: what a click will do.
+fn unread_filter_tooltip(unread_only: bool) -> &'static str {
+    if unread_only {
+        "Show all conversations"
+    } else {
+        "Show unread only"
+    }
+}
 const FIRST_SECTION_GAP_PX: f32 = 8.;
 const SECTION_HEADER_PX: f32 = 24.;
 const HEADER_ICON_PX: f32 = 12.;
@@ -874,7 +916,8 @@ impl Sidebar {
 
     /// Slackbase (Slack-style layout): the list's head. "Recent" (or
     /// "Teams") opens the menu that sorts, groups and shows unread only; the
-    /// compose button (⌘N) starts a new message. Both take Tab focus.
+    /// funnel (⌥⌘3) shows unread conversations only, or all again; the
+    /// compose button (⌘N) starts a new message. All three take Tab focus.
     fn render_list_head<H: SidebarHost>(
         mode: SidebarMode,
         unread_only: bool,
@@ -887,9 +930,9 @@ impl Sidebar {
             SidebarMode::Recent => "Recent",
             SidebarMode::Grouped => "Teams",
         };
-        // Lit while its menu is open, and while Show Unread Only is on, so the
-        // filter is never on unnoticed (the old bubble's job).
-        let lit = menu_open || unread_only;
+        // Lit while its menu is open. The funnel beside compose now shows
+        // when Show Unread Only is on, so this button no longer lights for it.
+        let lit = menu_open;
         let ember = crate::views::window_is_active();
         let lit_fill: Hsla = if ember {
             rgb(crate::views::accent_soft()).into()
@@ -903,6 +946,7 @@ impl Sidebar {
         };
         let view_focused = chrome.focused == Some(LayoutControl::ListView);
         let compose_focused = chrome.focused == Some(LayoutControl::Compose);
+        let funnel_focused = chrome.focused == Some(LayoutControl::UnreadFilter);
         let tooltip = if unread_only {
             "Sort, group, or show unread only (showing unread only)"
         } else {
@@ -910,6 +954,7 @@ impl Sidebar {
         };
         let view_button = div()
             .id("sidebar-list-view")
+            .debug_selector(|| "sidebar-list-view".into())
             .track_focus(layout_focus.handle(LayoutControl::ListView))
             .key_context(LAYOUT_CONTROL_CONTEXT)
             .map(keep_focus_on_click)
@@ -934,14 +979,19 @@ impl Sidebar {
                 this.sidebar_hide_hover_tooltip(cx);
                 this.sidebar_toggle_menu(SidebarMenu::Order, window, cx);
             }))
+            // In the narrowest list the label shortens ("Rec…") rather than
+            // running under the funnel; the chevron always shows whole.
+            .min_w(px(0.))
             .child(
                 div()
+                    .min_w(px(0.))
+                    .truncate()
                     .text_size(typography::font_px(16.))
                     .font_weight(FontWeight::BOLD)
                     .text_color(rgb(label_color))
                     .child(label),
             )
-            .child(icon_asset(
+            .child(div().flex_shrink_0().flex().child(icon_asset(
                 "assets/icons/chevron-down.svg",
                 14.,
                 if lit && ember {
@@ -949,36 +999,78 @@ impl Sidebar {
                 } else {
                     text_secondary()
                 },
-            ));
-        let compose_button = div()
-            .id("sidebar-compose")
-            .track_focus(layout_focus.handle(LayoutControl::Compose))
-            .key_context(LAYOUT_CONTROL_CONTEXT)
-            .map(keep_focus_on_click)
-            .w(px(32.))
-            .h(px(30.))
-            .flex_shrink_0()
-            .rounded(px(8.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(crate::views::content_surface())
-            .border_1()
-            .border_color(rgb(crate::views::field_border()))
-            .cursor_pointer()
-            .hover(|style| style.bg(rgb(crate::views::sidebar_hover_bg())))
-            .when(compose_focused, |button| {
-                button.shadow(vec![crate::views::focus_ring()])
-            })
-            .tooltip(SidebarTooltip::with_shortcut(
-                "New message".to_string(),
-                shortcut_label("⌘N"),
-            ))
-            .on_click(cx.listener(|this, _, window, cx| {
-                this.sidebar_hide_hover_tooltip(cx);
-                this.sidebar_open_new_chat(window, cx);
-            }))
-            .child(icon_asset(COMPOSE_ICON, 16., text_primary()));
+            )));
+        let compose_button = list_head_square(
+            "sidebar-compose",
+            layout_focus,
+            LayoutControl::Compose,
+            compose_focused,
+        )
+        .bg(crate::views::content_surface())
+        .border_color(rgb(crate::views::field_border()))
+        .hover(|style| style.bg(rgb(crate::views::sidebar_hover_bg())))
+        .tooltip(SidebarTooltip::with_shortcut(
+            "New message".to_string(),
+            shortcut_label("⌘N"),
+        ))
+        .on_click(cx.listener(|this, _, window, cx| {
+            this.sidebar_hide_hover_tooltip(cx);
+            this.sidebar_open_new_chat(window, cx);
+        }))
+        .child(icon_asset(COMPOSE_ICON, 16., text_primary()));
+        // Owner, 9 December 2026: one click between unread and all, a filter
+        // funnel the compose button's size and shape. Off: outline on the
+        // bordered surface. On: filled, lit like the menu button's lit state.
+        let funnel_button = list_head_square(
+            "sidebar-unread-filter",
+            layout_focus,
+            LayoutControl::UnreadFilter,
+            funnel_focused,
+        )
+        .debug_selector(|| "sidebar-unread-filter".into())
+        .role(gpui_kit::Role::Button)
+        .aria_label("Show unread only")
+        .aria_toggled(if unread_only {
+            gpui_kit::Toggled::True
+        } else {
+            gpui_kit::Toggled::False
+        })
+        .aria_keyshortcuts(if cfg!(target_os = "macos") {
+            "Alt+Meta+3"
+        } else {
+            "Control+Alt+3"
+        })
+        .when(unread_only, |button| {
+            // The border takes the fill's color, so the size never shifts.
+            button.bg(lit_fill).border_color(lit_fill)
+        })
+        .when(!unread_only, |button| {
+            button
+                .bg(crate::views::content_surface())
+                .border_color(rgb(crate::views::field_border()))
+                .hover(|style| style.bg(rgb(crate::views::sidebar_hover_bg())))
+        })
+        .tooltip(SidebarTooltip::with_shortcut(
+            unread_filter_tooltip(unread_only).to_string(),
+            shortcut_label("⌥⌘3"),
+        ))
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.sidebar_hide_hover_tooltip(cx);
+            this.sidebar_set_unread_only(!unread_only, cx);
+        }))
+        .child(icon_asset(
+            if unread_only {
+                crate::views::selected_icon(FUNNEL_ICON)
+            } else {
+                FUNNEL_ICON
+            },
+            16.,
+            if unread_only && ember {
+                crate::views::link()
+            } else {
+                text_primary()
+            },
+        ));
         div()
             .flex_shrink_0()
             .pt(px(2.))
@@ -1001,7 +1093,15 @@ impl Sidebar {
                         ))
                     }),
             )
-            .child(compose_button)
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(funnel_button)
+                    .child(compose_button),
+            )
             .into_any_element()
     }
 
@@ -1445,6 +1545,18 @@ mod tests {
         use crate::app::assets::KbuiAssets;
         use gpui_kit::AssetSource;
         assert!(matches!(KbuiAssets.load(COMPOSE_ICON), Ok(Some(_))));
+    }
+
+    #[test]
+    fn the_funnel_icons_are_bundled_and_its_tooltip_says_what_a_click_does() {
+        use crate::app::assets::KbuiAssets;
+        use gpui_kit::AssetSource;
+        assert!(matches!(KbuiAssets.load(FUNNEL_ICON), Ok(Some(_))));
+        let filled = crate::views::selected_icon(FUNNEL_ICON);
+        assert_eq!(filled, "assets/icons/funnel-fill.svg");
+        assert!(matches!(KbuiAssets.load(filled), Ok(Some(_))));
+        assert_eq!(unread_filter_tooltip(false), "Show unread only");
+        assert_eq!(unread_filter_tooltip(true), "Show all conversations");
     }
 
     #[test]

@@ -1,6 +1,8 @@
 //! Slackbase (Slack-style layout, owner 8 December 2026): the bar across the
-//! top of the window. Back and Forward beside a Search field (⌘K) in the
-//! middle, and the update button at the right, only while an update waits.
+//! top of the window. A Search field (⌘K) in the middle, and the update
+//! button at the right, only while an update waits. Back and Forward have no
+//! buttons here (owner, 9 December 2026: "remove the buttons"); ⌘[ and ⌘]
+//! still step through history.
 use super::*;
 use crate::views::layout_controls::{LAYOUT_CONTROL_CONTEXT, LayoutControl};
 use crate::views::tooltip::{TextTooltip, shortcut_label};
@@ -13,20 +15,19 @@ const WINDOW_BUTTONS_PX: f32 = 74.;
 /// The Search field's widest, as in the approved layout.
 const SEARCH_FIELD_MAX_PX: f32 = 560.;
 const SEARCH_FIELD_MIN_PX: f32 = 160.;
-const NAV_BUTTON_W_PX: f32 = 26.;
 const BAR_BUTTON_PX: f32 = 28.;
 const BAR_PADDING_PX: f32 = 12.;
 const BAR_GAP_PX: f32 = 12.;
 
-/// Width of each side of the bar: room for the window's buttons and Back
-/// and Forward. Both sides match, so the Search field stays centered.
+/// Width of each side of the bar: room for the window's buttons on macOS,
+/// and at least the update button's. Both sides match, so the Search field
+/// stays centered.
 fn side_width() -> f32 {
-    let window_buttons = if cfg!(target_os = "macos") {
+    if cfg!(target_os = "macos") {
         WINDOW_BUTTONS_PX
     } else {
-        0.
-    };
-    window_buttons + NAV_BUTTON_W_PX * 2. + 2.
+        BAR_BUTTON_PX
+    }
 }
 
 /// The Search field's width in a window `viewport_width` wide; its list
@@ -38,18 +39,10 @@ pub(crate) fn search_field_width(viewport_width: f32) -> f32 {
 
 impl AppWindow {
     pub(crate) fn render_top_bar(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let can_go_back = !self.models.navigation.back_stack.is_empty();
-        let can_go_forward = !self.models.navigation.forward_stack.is_empty();
         let update_available = self.update_ui.snapshot.has_reminder();
         let search_focus = self.layout_focus.handle(LayoutControl::Search);
         let search_focused = search_focus.is_focused(window);
         let search_open = self.models.overlay.quick_switcher_open;
-        let history = div()
-            .flex()
-            .items_center()
-            .gap(px(2.))
-            .child(Self::history_button(false, can_go_back, cx))
-            .child(Self::history_button(true, can_go_forward, cx));
         let field = div()
             .id("top-bar-search")
             .track_focus(search_focus)
@@ -142,18 +135,8 @@ impl AppWindow {
             .flex()
             .items_center()
             .gap(px(BAR_GAP_PX))
-            .child(
-                div()
-                    .flex_1()
-                    .flex_basis(px(0.))
-                    .min_w(px(side_width()))
-                    .flex()
-                    .items_center()
-                    .when(cfg!(target_os = "macos"), |zone| {
-                        zone.pl(px(WINDOW_BUTTONS_PX))
-                    })
-                    .child(history),
-            )
+            // The window's buttons sit over this side on macOS.
+            .child(div().flex_1().flex_basis(px(0.)).min_w(px(side_width())))
             .child(field)
             .child(
                 div()
@@ -165,57 +148,6 @@ impl AppWindow {
                     .justify_end()
                     .children(update),
             )
-            .into_any_element()
-    }
-
-    fn history_button(forward: bool, enabled: bool, cx: &mut Context<Self>) -> AnyElement {
-        let (id, label, keys, icon) = if forward {
-            (
-                "top-bar-forward",
-                "Forward",
-                "⌘]",
-                "assets/icons/chevron-right.svg",
-            )
-        } else {
-            (
-                "top-bar-back",
-                "Back",
-                "⌘[",
-                "assets/icons/chevron-left.svg",
-            )
-        };
-        div()
-            .id(id)
-            .w(px(NAV_BUTTON_W_PX))
-            .h(px(BAR_BUTTON_PX))
-            .flex_shrink_0()
-            .rounded(px(7.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .tooltip(TextTooltip::with_shortcut(
-                label.to_string(),
-                shortcut_label(keys),
-            ))
-            .when(enabled, |button| {
-                button
-                    .cursor(CursorStyle::PointingHand)
-                    .hover(|style| style.bg(tint(crate::views::text_primary(), 0.07)))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        if forward {
-                            this.navigate_forward(window, cx);
-                        } else {
-                            this.navigate_back(window, cx);
-                        }
-                    }))
-            })
-            // Dimmed, as native toolbars show a step with nowhere to go.
-            .when(!enabled, |button| button.opacity(0.45))
-            .child(crate::views::icon_asset(
-                icon,
-                16.,
-                crate::views::list_secondary_ink(),
-            ))
             .into_any_element()
     }
 
@@ -255,19 +187,35 @@ mod tests {
     use super::*;
 
     /// The field is as wide as the approved layout allows, stays centered
-    /// (both sides match), and still fits the narrow 804-wide window.
+    /// (both sides match), and shrinks to fit a window too narrow for it.
+    /// With Back and Forward gone, even the narrow 804-wide window has room
+    /// for its full width.
     #[test]
     fn search_field_is_centered_and_fits_every_window() {
         assert_eq!(search_field_width(1440.), SEARCH_FIELD_MAX_PX);
-        let narrow = search_field_width(804.);
+        assert_eq!(search_field_width(804.), SEARCH_FIELD_MAX_PX);
+        let squeezed = 2. * (BAR_PADDING_PX + BAR_GAP_PX + side_width()) + 400.;
+        let narrow = search_field_width(squeezed);
         assert!((SEARCH_FIELD_MIN_PX..SEARCH_FIELD_MAX_PX).contains(&narrow));
         assert_eq!(
             narrow + 2. * (BAR_PADDING_PX + BAR_GAP_PX + side_width()),
-            804.
+            squeezed
         );
         assert_eq!(
             search_field_width(crate::views::WINDOW_MIN_WIDTH_PX).max(SEARCH_FIELD_MIN_PX),
             search_field_width(crate::views::WINDOW_MIN_WIDTH_PX)
         );
+    }
+
+    /// Back and Forward have no buttons (owner, 9 December 2026): each side
+    /// of the bar is just the room the macOS window buttons need (unchanged
+    /// at 74), or the update button's elsewhere.
+    #[test]
+    fn the_bar_has_no_back_or_forward_buttons() {
+        if cfg!(target_os = "macos") {
+            assert_eq!(side_width(), 74.);
+        } else {
+            assert_eq!(side_width(), BAR_BUTTON_PX);
+        }
     }
 }
