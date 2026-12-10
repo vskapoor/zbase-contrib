@@ -70,6 +70,18 @@ pub(super) const SIDEBAR_PADDING_PX: f32 = 8.;
 /// Slackbase: the compose button's pencil on a square (Phosphor's
 /// "note pencil").
 pub const COMPOSE_ICON: &str = "assets/icons/note-pencil.svg";
+/// The Unread/All toggle: Phosphor's funnel, outline while off; its fill twin
+/// (through `selected_icon`) while on.
+pub const FUNNEL_ICON: &str = "assets/icons/funnel.svg";
+
+/// The funnel's tooltip: what a click will do.
+fn unread_filter_tooltip(unread_only: bool) -> &'static str {
+    if unread_only {
+        "Show all conversations"
+    } else {
+        "Show unread only"
+    }
+}
 const FIRST_SECTION_GAP_PX: f32 = 8.;
 const SECTION_HEADER_PX: f32 = 24.;
 const HEADER_ICON_PX: f32 = 12.;
@@ -887,9 +899,9 @@ impl Sidebar {
             SidebarMode::Recent => "Recent",
             SidebarMode::Grouped => "Teams",
         };
-        // Lit while its menu is open, and while Show Unread Only is on, so the
-        // filter is never on unnoticed (the old bubble's job).
-        let lit = menu_open || unread_only;
+        // Lit while its menu is open. The funnel beside compose now shows
+        // when Show Unread Only is on, so this button no longer lights for it.
+        let lit = menu_open;
         let ember = crate::views::window_is_active();
         let lit_fill: Hsla = if ember {
             rgb(crate::views::accent_soft()).into()
@@ -903,6 +915,7 @@ impl Sidebar {
         };
         let view_focused = chrome.focused == Some(LayoutControl::ListView);
         let compose_focused = chrome.focused == Some(LayoutControl::Compose);
+        let funnel_focused = chrome.focused == Some(LayoutControl::UnreadFilter);
         let tooltip = if unread_only {
             "Sort, group, or show unread only (showing unread only)"
         } else {
@@ -910,6 +923,7 @@ impl Sidebar {
         };
         let view_button = div()
             .id("sidebar-list-view")
+            .debug_selector(|| "sidebar-list-view".into())
             .track_focus(layout_focus.handle(LayoutControl::ListView))
             .key_context(LAYOUT_CONTROL_CONTEXT)
             .map(keep_focus_on_click)
@@ -934,14 +948,19 @@ impl Sidebar {
                 this.sidebar_hide_hover_tooltip(cx);
                 this.sidebar_toggle_menu(SidebarMenu::Order, window, cx);
             }))
+            // In the narrowest list the label shortens ("Rec…") rather than
+            // running under the funnel; the chevron always shows whole.
+            .min_w(px(0.))
             .child(
                 div()
+                    .min_w(px(0.))
+                    .truncate()
                     .text_size(typography::font_px(16.))
                     .font_weight(FontWeight::BOLD)
                     .text_color(rgb(label_color))
                     .child(label),
             )
-            .child(icon_asset(
+            .child(div().flex_shrink_0().flex().child(icon_asset(
                 "assets/icons/chevron-down.svg",
                 14.,
                 if lit && ember {
@@ -949,7 +968,7 @@ impl Sidebar {
                 } else {
                     text_secondary()
                 },
-            ));
+            )));
         let compose_button = div()
             .id("sidebar-compose")
             .track_focus(layout_focus.handle(LayoutControl::Compose))
@@ -979,6 +998,70 @@ impl Sidebar {
                 this.sidebar_open_new_chat(window, cx);
             }))
             .child(icon_asset(COMPOSE_ICON, 16., text_primary()));
+        // Owner, 9 December 2026: one click between unread and all, a filter
+        // funnel the compose button's size and shape. Off: outline on the
+        // bordered surface. On: filled, lit like the menu button's lit state.
+        let funnel_button = div()
+            .id("sidebar-unread-filter")
+            .debug_selector(|| "sidebar-unread-filter".into())
+            .track_focus(layout_focus.handle(LayoutControl::UnreadFilter))
+            .key_context(LAYOUT_CONTROL_CONTEXT)
+            .map(keep_focus_on_click)
+            .role(gpui_kit::Role::Button)
+            .aria_label("Show unread only")
+            .aria_toggled(if unread_only {
+                gpui_kit::Toggled::True
+            } else {
+                gpui_kit::Toggled::False
+            })
+            .aria_keyshortcuts(if cfg!(target_os = "macos") {
+                "Alt+Meta+3"
+            } else {
+                "Control+Alt+3"
+            })
+            .w(px(32.))
+            .h(px(30.))
+            .flex_shrink_0()
+            .rounded(px(8.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .border_1()
+            .cursor_pointer()
+            .when(unread_only, |button| {
+                // The border takes the fill's color, so the size never shifts.
+                button.bg(lit_fill).border_color(lit_fill)
+            })
+            .when(!unread_only, |button| {
+                button
+                    .bg(crate::views::content_surface())
+                    .border_color(rgb(crate::views::field_border()))
+                    .hover(|style| style.bg(rgb(crate::views::sidebar_hover_bg())))
+            })
+            .when(funnel_focused, |button| {
+                button.shadow(vec![crate::views::focus_ring()])
+            })
+            .tooltip(SidebarTooltip::with_shortcut(
+                unread_filter_tooltip(unread_only).to_string(),
+                shortcut_label("⌥⌘3"),
+            ))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.sidebar_hide_hover_tooltip(cx);
+                this.sidebar_set_unread_only(!unread_only, cx);
+            }))
+            .child(icon_asset(
+                if unread_only {
+                    crate::views::selected_icon(FUNNEL_ICON)
+                } else {
+                    FUNNEL_ICON
+                },
+                16.,
+                if unread_only && ember {
+                    crate::views::link()
+                } else {
+                    text_primary()
+                },
+            ));
         div()
             .flex_shrink_0()
             .pt(px(2.))
@@ -1001,7 +1084,15 @@ impl Sidebar {
                         ))
                     }),
             )
-            .child(compose_button)
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(funnel_button)
+                    .child(compose_button),
+            )
             .into_any_element()
     }
 
@@ -1448,6 +1539,18 @@ mod tests {
     }
 
     #[test]
+    fn the_funnel_icons_are_bundled_and_its_tooltip_says_what_a_click_does() {
+        use crate::app::assets::KbuiAssets;
+        use gpui_kit::AssetSource;
+        assert!(matches!(KbuiAssets.load(FUNNEL_ICON), Ok(Some(_))));
+        let filled = crate::views::selected_icon(FUNNEL_ICON);
+        assert_eq!(filled, "assets/icons/funnel-fill.svg");
+        assert!(matches!(KbuiAssets.load(filled), Ok(Some(_))));
+        assert_eq!(unread_filter_tooltip(false), "Show unread only");
+        assert_eq!(unread_filter_tooltip(true), "Show all conversations");
+    }
+
+    #[test]
     fn mention_badges_read_differently_from_unread_counts() {
         assert_eq!(badge_label(1, true), "@");
         assert_eq!(badge_label(3, true), "@3");
@@ -1476,5 +1579,220 @@ mod tests {
         row.muted = false;
         row.mention_count = 0;
         assert!(RowActivity::of(&row).is_unread());
+    }
+}
+
+/// The Unread/All funnel (owner, 9 December 2026), clicked in a real window:
+/// a click flips Show Unread Only through the same host call as the Recent
+/// menu's "Show Unread Only" item (and, in the app, ⌥⌘3), so all three agree.
+#[cfg(test)]
+mod funnel_click_tests {
+    use super::*;
+    use gpui_kit::{TestAppContext, VisualTestContext};
+
+    struct FunnelHost {
+        width: f32,
+        unread_only: bool,
+        menu: Option<SidebarMenu>,
+        focus: LayoutFocus,
+        calls: Vec<bool>,
+    }
+
+    impl Render for FunnelHost {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let chrome = SidebarChrome {
+                menu: self.menu,
+                ..SidebarChrome::default()
+            };
+            div()
+                .w(px(self.width))
+                .h(px(400.))
+                .child(Sidebar::render_list_head(
+                    SidebarMode::Recent,
+                    self.unread_only,
+                    chrome,
+                    &self.focus,
+                    cx,
+                ))
+        }
+    }
+
+    impl SidebarRowHost for FunnelHost {
+        fn sidebar_hide_hover_tooltip(&mut self, _: &mut Context<Self>) {}
+        fn sidebar_navigate_to(&mut self, _: Route, _: &mut Window, _: &mut Context<Self>) {}
+        fn sidebar_set_row_hovered(&mut self, _: String, _: bool, _: &mut Context<Self>) {}
+        fn sidebar_open_conversation_team(&mut self, _: Route, _: &mut Context<Self>) {}
+    }
+
+    impl SidebarHost for FunnelHost {
+        fn sidebar_open_team_details(
+            &mut self,
+            _: crate::domain::conversation::ConversationGroup,
+            _: &mut Context<Self>,
+        ) {
+        }
+        fn sidebar_show_updates(&mut self, _: &mut Window, _: &mut Context<Self>) {}
+        fn sidebar_set_mode(&mut self, _: SidebarMode, _: &mut Context<Self>) {}
+        fn sidebar_set_unread_only(&mut self, unread_only: bool, cx: &mut Context<Self>) {
+            self.calls.push(unread_only);
+            self.unread_only = unread_only;
+            cx.notify();
+        }
+        fn sidebar_toggle_quick_switcher(&mut self, _: &mut Window, _: &mut Context<Self>) {}
+        fn sidebar_open_new_chat(&mut self, _: &mut Window, _: &mut Context<Self>) {}
+        fn sidebar_open_preferences(&mut self, _: &mut Window, _: &mut Context<Self>) {}
+        fn sidebar_open_threads(&mut self, _: &mut Window, _: &mut Context<Self>) {}
+        fn sidebar_open_saved(&mut self, _: &mut Window, _: &mut Context<Self>) {}
+        fn sidebar_open_own_profile(&mut self, _: &mut Window, _: &mut Context<Self>) {}
+        fn sidebar_toggle_menu(
+            &mut self,
+            menu: SidebarMenu,
+            _: &mut Window,
+            cx: &mut Context<Self>,
+        ) {
+            self.menu = (self.menu != Some(menu)).then_some(menu);
+            cx.notify();
+        }
+        fn sidebar_close_menu(&mut self, _: bool, cx: &mut Context<Self>) {
+            self.menu = None;
+            cx.notify();
+        }
+        fn sidebar_show_hover_tooltip(&mut self, _: String, _: f32, _: f32, _: &mut Context<Self>) {
+        }
+        fn sidebar_toggle_section(&mut self, _: SidebarSectionId, _: &mut Context<Self>) {}
+        fn sidebar_save_conversations_share(&mut self, _: Option<f32>, _: &mut Context<Self>) {}
+        fn sidebar_reorder_section(
+            &mut self,
+            _: SidebarSectionId,
+            _: SidebarSectionId,
+            _: &mut Context<Self>,
+        ) {
+        }
+        fn sidebar_navigate_history(&mut self, _: bool, _: &mut Window, _: &mut Context<Self>) {}
+        fn sidebar_hovered_row(&self) -> Option<&str> {
+            None
+        }
+    }
+
+    fn fixture(
+        cx: &mut TestAppContext,
+        unread_only: bool,
+    ) -> (gpui_kit::Entity<FunnelHost>, &mut VisualTestContext) {
+        cx.update(gpui_kit::init);
+        let (host, cx) = cx.add_window_view(|_, cx| FunnelHost {
+            width: 280.,
+            unread_only,
+            menu: None,
+            focus: LayoutFocus::new(cx),
+            calls: Vec::new(),
+        });
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        (host, cx)
+    }
+
+    fn click(cx: &mut VisualTestContext, selector: &'static str) {
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        let bounds = cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} is not on screen"));
+        cx.simulate_click(bounds.center(), Default::default());
+    }
+
+    #[gpui_kit::test]
+    fn each_click_on_the_funnel_flips_unread_only(cx: &mut TestAppContext) {
+        let (host, cx) = fixture(cx, false);
+        click(cx, "sidebar-unread-filter");
+        cx.update(|_, cx| assert!(host.read(cx).unread_only));
+        click(cx, "sidebar-unread-filter");
+        cx.update(|_, cx| assert!(!host.read(cx).unread_only));
+        click(cx, "sidebar-unread-filter");
+        cx.update(|_, cx| {
+            let host = host.read(cx);
+            assert!(host.unread_only);
+            assert_eq!(host.calls, vec![true, false, true]);
+            // The funnel never opens the Recent menu.
+            assert_eq!(host.menu, None);
+        });
+    }
+
+    /// Turned on from the Recent menu, the funnel shows it on: its next click
+    /// turns it off, and the menu item then turns it on again. Every change
+    /// goes through the one host call.
+    #[gpui_kit::test]
+    fn the_funnel_and_the_menu_item_work_the_same_setting(cx: &mut TestAppContext) {
+        let (host, cx) = fixture(cx, false);
+        // The menu: Sort by Recent, Group by Team, a separator, then Show
+        // Unread Only at entry 3.
+        host.update(cx, |host, cx| {
+            host.menu = Some(SidebarMenu::Order);
+            cx.notify();
+        });
+        click(cx, "sidebar-order-menu-item-3");
+        cx.update(|_, cx| {
+            assert!(host.read(cx).unread_only);
+            assert_eq!(host.read(cx).menu, None);
+        });
+        click(cx, "sidebar-unread-filter");
+        cx.update(|_, cx| assert!(!host.read(cx).unread_only));
+        host.update(cx, |host, cx| {
+            host.menu = Some(SidebarMenu::Order);
+            cx.notify();
+        });
+        click(cx, "sidebar-order-menu-item-3");
+        cx.update(|_, cx| {
+            assert!(host.read(cx).unread_only);
+            assert_eq!(host.read(cx).calls, vec![true, false, true]);
+        });
+    }
+
+    /// Started with unread-only already on (as saved), a click turns it off.
+    #[gpui_kit::test]
+    fn a_saved_unread_only_is_turned_off_by_one_click(cx: &mut TestAppContext) {
+        let (host, cx) = fixture(cx, true);
+        click(cx, "sidebar-unread-filter");
+        cx.update(|_, cx| assert_eq!(host.read(cx).calls, vec![false]));
+    }
+
+    /// The funnel is the compose button's size and sits just left of it.
+    #[gpui_kit::test]
+    fn the_funnel_matches_compose_and_sits_left_of_it(cx: &mut TestAppContext) {
+        let (_host, cx) = fixture(cx, false);
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        let funnel = cx.debug_bounds("sidebar-unread-filter").unwrap();
+        assert_eq!(funnel.size.width, px(32.));
+        assert_eq!(funnel.size.height, px(30.));
+        // The head is 280 wide: compose takes its last 32, then a 6 gap.
+        assert_eq!(funnel.right(), px(280. - 32. - 6.));
+    }
+
+    /// In the narrowest list (a 160 sidebar less its padding), "Recent"
+    /// shortens rather than running under the funnel, which keeps its full
+    /// size; at a roomy width nothing shortens.
+    #[gpui_kit::test]
+    fn recent_never_runs_under_the_funnel(cx: &mut TestAppContext) {
+        let (host, cx) = fixture(cx, true);
+        for width in [160. - 2. * SIDEBAR_PADDING_PX, 280.] {
+            host.update(cx, |host, cx| {
+                host.width = width;
+                cx.notify();
+            });
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+            });
+            let view = cx.debug_bounds("sidebar-list-view").unwrap();
+            let funnel = cx.debug_bounds("sidebar-unread-filter").unwrap();
+            assert!(
+                view.right() <= funnel.left(),
+                "{width}: {view:?} {funnel:?}"
+            );
+            assert_eq!(funnel.size.width, px(32.), "{width}");
+            assert_eq!(funnel.right(), px(width - 32. - 6.), "{width}");
+        }
     }
 }

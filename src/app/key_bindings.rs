@@ -920,3 +920,47 @@ mod unread_jump_key_tests {
         });
     }
 }
+
+#[cfg(test)]
+mod funnel_and_history_key_tests {
+    use super::command_keys;
+    use crate::app::commands::{NavigateBack, NavigateForward, ToggleSidebarUnreadOnly};
+    use crate::views::layout_controls::LAYOUT_CONTROL_CONTEXT;
+    use gpui_kit::{Action, KeyContext, Keystroke, TestAppContext};
+
+    /// Slackbase (owner, 9 December 2026): with the top bar's Back and
+    /// Forward buttons gone, ⌘[ and ⌘] still step through history, and ⌥⌘3
+    /// still toggles Show Unread Only, from the window and from a focused
+    /// layout control (the funnel included).
+    #[gpui_kit::test]
+    fn history_and_unread_only_keys_survive_the_button_changes(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            super::install(cx);
+            let keymap = cx.key_bindings();
+            let keymap = keymap.borrow();
+            let is = |keys: &str, names: &[&str], action: &(dyn Action + 'static)| {
+                let contexts: Vec<KeyContext> = names
+                    .iter()
+                    .map(|name| KeyContext::parse(name).unwrap())
+                    .collect();
+                // The parse ties the keys' lifetime to the closure's; a test
+                // can keep these few strings for the whole run.
+                let keys: &'static str = Box::leak(command_keys(keys).into_boxed_str());
+                let keystroke = Keystroke::parse(keys).unwrap();
+                let (bindings, _) = keymap.bindings_for_input(&[keystroke], &contexts);
+                bindings
+                    .first()
+                    .is_some_and(|binding| binding.action().partial_eq(action))
+            };
+            for focus in [&["Workspace"][..], &["Workspace", LAYOUT_CONTROL_CONTEXT]] {
+                assert!(is("cmd-[", focus, &NavigateBack), "{focus:?}");
+                assert!(is("cmd-]", focus, &NavigateForward), "{focus:?}");
+                assert!(
+                    is("alt-cmd-3", focus, &ToggleSidebarUnreadOnly),
+                    "{focus:?}"
+                );
+            }
+        });
+    }
+}

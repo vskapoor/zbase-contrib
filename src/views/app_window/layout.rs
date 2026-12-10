@@ -1,6 +1,7 @@
 //! Slackbase (Slack-style layout, owner 8 December 2026): the conversation's
 //! Messages and Files tabs, and the keyboard for the layout's new controls
-//! (Search, Recent, compose, the tabs, Members and Catch up).
+//! (Search, Recent, the unread funnel, compose, the tabs, Members and Catch
+//! up).
 use super::*;
 use crate::views::conversation::ConversationTab;
 use crate::views::layout_controls::{LayoutControl, step};
@@ -87,6 +88,7 @@ impl AppWindow {
         let mut shown = vec![
             LayoutControl::Search,
             LayoutControl::ListView,
+            LayoutControl::UnreadFilter,
             LayoutControl::Compose,
         ];
         if matches!(
@@ -161,6 +163,11 @@ impl AppWindow {
             }
             LayoutControl::ListView => {
                 self.with_sidebar_view(cx, |view, cx| view.activate_list_view_menu(cx));
+            }
+            // The same toggle as the menu item and ⌥⌘3; the keyboard stays
+            // on the funnel.
+            LayoutControl::UnreadFilter => {
+                self.set_sidebar_unread_only(!self.models.sidebar.unread_only, cx);
             }
             LayoutControl::Compose => {
                 self.open_new_chat(window, cx);
@@ -275,10 +282,12 @@ impl AppWindow {
     /// Tells the cached list which of its controls the keyboard is on, so
     /// its focus rings repaint (it isn't redrawn with the window).
     pub(crate) fn push_layout_focus_to_sidebar(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let focused = self
-            .layout_focus
-            .focused(window)
-            .filter(|control| matches!(control, LayoutControl::ListView | LayoutControl::Compose));
+        let focused = self.layout_focus.focused(window).filter(|control| {
+            matches!(
+                control,
+                LayoutControl::ListView | LayoutControl::UnreadFilter | LayoutControl::Compose
+            )
+        });
         self.with_sidebar_view(cx, |view, cx| view.set_focused(focused, cx));
     }
 }
