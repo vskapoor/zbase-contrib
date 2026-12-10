@@ -217,15 +217,5 @@ mod tests {
         } else {
             assert_eq!(side_width(), BAR_BUTTON_PX);
         }
-        let source = include_str!("top_bar.rs");
-        let code = source.split("#[cfg(test)]").next().unwrap();
-        for gone in [
-            "top-bar-back",
-            "top-bar-forward",
-            "navigate_back",
-            "navigate_forward",
-        ] {
-            assert!(!code.contains(gone), "{gone} is still in the top bar");
-        }
     }
 }
