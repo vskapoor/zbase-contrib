@@ -51,7 +51,9 @@ use crate::{
         composer_model::{AutocompleteState, ComposerMode},
         compute_quick_switcher_local_results,
         emoji_picker_model::{EmojiPickerItem, recent_key_for_stock, selected_emoji_for_tone},
-        file_upload_model::UploadTarget,
+        file_upload_model::{
+            FILES_FOR_ANOTHER_CONVERSATION, FILES_NOT_ATTACHED_MOVED_ON, UploadTarget,
+        },
         navigation_model::RightPaneMode,
         notifications_model::ToastAction,
         profile_panel_model::SocialTab,
@@ -4096,6 +4098,35 @@ impl AppWindow {
             }
             DemoScene::Thread => {
                 self.open_thread(MessageId::new(demo::DEMO_THREAD_ROOT_ID), window, cx);
+            }
+            DemoScene::ThreadFile | DemoScene::ThreadFileMoved => {
+                // As a person would: open the thread, type part of a reply,
+                // drop a made-up image on it and write a caption.
+                self.open_thread(MessageId::new(demo::DEMO_THREAD_ROOT_ID), window, cx);
+                self.thread_input.update(cx, |input, cx| {
+                    input.set_text("Looks good, one note on".to_string(), cx);
+                });
+                let file = std::path::PathBuf::from(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/assets/demo/files/sample-0.png"
+                ));
+                // Opened at once (a real drop is prepared in the background
+                // first), so the caption and the move below act on it.
+                if let Some(chosen_in) = self.models.upload_conversation(UploadTarget::Thread) {
+                    self.show_file_upload_lightbox(
+                        vec![file],
+                        UploadTarget::Thread,
+                        &chosen_in,
+                        cx,
+                    );
+                }
+                self.models
+                    .file_upload_update_caption("Updated mock for the onboarding step".into());
+                self.sync_inputs_from_models(cx);
+                if scene == DemoScene::ThreadFileMoved {
+                    self.file_upload_move_to_conversation(false, cx);
+                }
+                self.refresh(cx);
             }
             DemoScene::ComposerFormat => {
                 let draft = demo::DEMO_FORMAT_DRAFT;
@@ -9072,6 +9103,11 @@ impl AppWindow {
         cx: &mut Context<Self>,
     ) {
         self.clear_hovered_message_immediate(cx);
+        // The files belong to where they were chosen, even if the person moves
+        // on while they are prepared.
+        let Some(chosen_in) = self.models.upload_conversation(target) else {
+            return;
+        };
         // A dropped file may need copying first; a large one must not hold the window.
         cx.spawn(move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
             let background = cx.background_executor().clone();
@@ -9081,7 +9117,7 @@ impl AppWindow {
                     .spawn(async move { crate::util::upload_staging::stage_for_upload(paths) })
                     .await;
                 let _ = this.update(&mut async_app, move |this, cx| {
-                    this.show_file_upload_lightbox(paths, target, cx);
+                    this.show_file_upload_lightbox(paths, target, &chosen_in, cx);
                 });
             }
         })
@@ -9092,9 +9128,20 @@ impl AppWindow {
         &mut self,
         paths: Vec<PathBuf>,
         target: UploadTarget,
+        chosen_in: &ConversationId,
         cx: &mut Context<Self>,
     ) {
-        if !self.models.open_file_upload_lightbox(paths, target) {
+        if self.models.upload_conversation(target).as_ref() != Some(chosen_in) {
+            // The person moved on while the files were prepared: say so
+            // rather than show nothing.
+            self.models.push_toast(FILES_NOT_ATTACHED_MOVED_ON, None);
+            self.refresh(cx);
+            return;
+        }
+        if !self
+            .models
+            .open_file_upload_lightbox(paths, target, chosen_in)
+        {
             return;
         }
         self.pending_file_upload_caption_focus = true;
@@ -9114,7 +9161,27 @@ impl AppWindow {
             UploadTarget::Composer => Some(DraftKey::Conversation(
                 self.models.composer.conversation_id.clone(),
             )),
-            UploadTarget::Thread => self.open_thread_draft_key(),
+            // Keybase can't put a file in a thread; the preview offers "Send in
+            // conversation" instead of sending.
+            UploadTarget::Thread => None,
+        }
+    }
+
+    /// "Send in conversation": the files chosen in a thread become the
+    /// conversation's, unsent, for the person to send. Nothing typed in the
+    /// thread is touched.
+    pub(crate) fn file_upload_move_to_conversation(
+        &mut self,
+        by_return: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.file_upload_refused_for_changed_conversation(cx) {
+            return;
+        }
+        if self.models.file_upload_move_to_conversation(by_return) {
+            self.pending_file_upload_caption_focus = true;
+            self.sync_inputs_from_models(cx);
+            self.refresh(cx);
         }
     }
 
@@ -9128,7 +9195,21 @@ impl AppWindow {
         })
     }
 
+    /// When the conversation on screen is not the one the preview's files were
+    /// chosen in: sends and moves nothing, keeps the preview, and says so.
+    fn file_upload_refused_for_changed_conversation(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.models.file_upload_conversation_changed() {
+            return false;
+        }
+        self.models.push_toast(FILES_FOR_ANOTHER_CONVERSATION, None);
+        self.refresh(cx);
+        true
+    }
+
     pub(crate) fn file_upload_send_current(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.file_upload_refused_for_changed_conversation(cx) {
+            return;
+        }
         let payload = self
             .models
             .overlay
@@ -9169,6 +9250,9 @@ impl AppWindow {
     }
 
     pub(crate) fn file_upload_send_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.file_upload_refused_for_changed_conversation(cx) {
+            return;
+        }
         let payload = self
             .models
             .overlay
@@ -9925,11 +10009,14 @@ impl AppWindow {
         // are left alone. A message still "Not sent" afterwards says why.
         let was_failed =
             crate::state::reducer::is_still_failed(self.app_store.snapshot(), &message_id);
+        let was_thread_file =
+            crate::state::reducer::is_failed_thread_file(self.app_store.snapshot(), &message_id);
         self.dispatch_ui_action(UiAction::RetryFailedMessage {
             message_id: message_id.clone(),
         });
         if was_failed
-            && let Some(words) = retry_outcome_words(self.app_store.snapshot(), &message_id)
+            && let Some(words) =
+                retry_outcome_words(self.app_store.snapshot(), &message_id, was_thread_file)
         {
             self.models.push_toast(words, None);
         }
@@ -11387,14 +11474,16 @@ impl AppWindow {
             self.bot_form_primary(window, cx);
             return;
         }
-        if self.models.overlay.file_upload_lightbox.is_some() {
-            let total = self
-                .models
-                .overlay
-                .file_upload_lightbox
-                .as_ref()
-                .map_or(0, |lb| lb.candidates.len());
-            if total > 1 {
+        if let Some(lightbox) = self.models.overlay.file_upload_lightbox.as_ref() {
+            let total = lightbox.candidates.len();
+            // Return does what the preview's main button does; for files chosen
+            // in a thread that is "Send in conversation", which sends nothing.
+            if lightbox.target == UploadTarget::Thread {
+                self.file_upload_move_to_conversation(true, cx);
+            } else if !self.models.file_upload_return_may_send() {
+                // The Return that moved the files is still held: a held key
+                // never also sends; the next fresh Return does.
+            } else if total > 1 {
                 self.file_upload_send_all(window, cx);
             } else {
                 self.file_upload_send_current(window, cx);
@@ -12636,6 +12725,12 @@ impl Render for AppWindow {
                     .pt(px(top_bar::TOP_BAR_PX))
                     .track_focus(&self.focus_handle)
                     .key_context("Workspace")
+                    .capture_key_up(cx.listener(|this, event: &gpui_kit::KeyUpEvent, _, _| {
+                        // Lets moved files be sent by the next fresh Return.
+                        if event.keystroke.key == "enter" {
+                            this.models.file_upload_note_return_released();
+                        }
+                    }))
                     .capture_any_mouse_down(cx.listener(Self::record_mouse_down_window_origin))
                     .capture_any_mouse_up(cx.listener(Self::suppress_click_after_window_move))
                     .on_action(cx.listener(Self::go_back_action))

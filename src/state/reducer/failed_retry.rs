@@ -16,6 +16,10 @@ pub(crate) const OPEN_THREAD_TO_RETRY: &str = "Open its thread to send this agai
 /// What the person sees when a failed file cannot be sent again from where it was chosen.
 pub(crate) const FILE_CANNOT_BE_RESENT: &str =
     "Couldn't send this file again. Attach it again to send it.";
+/// What the person sees once Retry of a file first sent from a thread has
+/// started (it may still fail, so "sending", not "sent").
+pub(crate) const THREAD_FILE_SENT_TO_CONVERSATION: &str =
+    "Sending again in the conversation. Keybase can't put files in a thread.";
 /// What the person sees when a resend could not start for any other reason.
 pub(crate) const RETRY_DID_NOT_START: &str = "Couldn't send this again. It's kept here, not sent.";
 
@@ -39,7 +43,7 @@ pub(super) enum FailedResend {
 pub(crate) enum RetryRefusal {
     /// Not a failed message in the open conversation or thread; nothing to do.
     NotFailed,
-    /// A failed thread reply; its thread must be open to send it there.
+    /// A failed text reply; its thread must be open to send it there.
     OpenThread,
     /// A failed message with a file that is not known by path.
     CannotResend,
@@ -84,24 +88,17 @@ pub(super) fn failed_message_retry(
     message_id: &MessageId,
 ) -> Result<FailedResend, RetryRefusal> {
     let message = failed_message(state, message_id).ok_or(RetryRefusal::NotFailed)?;
-    let key = match &message.thread_root_id {
-        // A reply is resent only into its own thread while it is open: the only
-        // place a reply can go. Keybase numbers messages per conversation, so
-        // the conversation must match as well as the root.
-        Some(root) if state.thread.root_message_id.as_ref() == Some(root) => DraftKey::Thread {
-            conversation_id: message.conversation_id.clone(),
-            root_id: root.clone(),
-        },
-        Some(_) => return Err(RetryRefusal::OpenThread),
-        None => DraftKey::Conversation(message.conversation_id.clone()),
-    };
+    let conversation = DraftKey::Conversation(message.conversation_id.clone());
     let text = typed_text(message).ok_or(RetryRefusal::WordsUnknown)?;
     match message.attachments.first() {
         // A message with a file never falls back to posting its caption alone.
+        // A file always goes to the conversation, even one first sent from a
+        // thread: Keybase gives only text a reply target, so no file can be in
+        // a thread (`handleReplyTo` in Keybase's go/chat/sender.go).
         Some(attachment) => match &attachment.source {
             Some(AttachmentSource::LocalPath(path)) if !path.trim().is_empty() => {
                 Ok(FailedResend::File {
-                    key,
+                    key: conversation,
                     local_path: path.clone(),
                     filename: attachment.name.clone(),
                     caption: text,
@@ -110,8 +107,30 @@ pub(super) fn failed_message_retry(
             _ => Err(RetryRefusal::CannotResend),
         },
         None if text.is_empty() => Err(RetryRefusal::WordsUnknown),
-        None => Ok(FailedResend::Text { key, text }),
+        None => {
+            let key = match &message.thread_root_id {
+                // A reply is resent only into its own thread while it is open:
+                // the only place a reply can go. Keybase numbers messages per
+                // conversation, so the conversation must match as well as the root.
+                Some(root) if state.thread.root_message_id.as_ref() == Some(root) => {
+                    DraftKey::Thread {
+                        conversation_id: message.conversation_id.clone(),
+                        root_id: root.clone(),
+                    }
+                }
+                Some(_) => return Err(RetryRefusal::OpenThread),
+                None => conversation,
+            };
+            Ok(FailedResend::Text { key, text })
+        }
     }
+}
+
+/// Whether this failed message is a file first sent from a thread, which
+/// Retry sends to the conversation instead (the person is told so).
+pub(crate) fn is_failed_thread_file(state: &UiState, message_id: &MessageId) -> bool {
+    failed_message(state, message_id)
+        .is_some_and(|message| message.thread_root_id.is_some() && !message.attachments.is_empty())
 }
 
 /// The words exactly as typed (mentions, links and emoji survive). A message
@@ -353,89 +372,131 @@ mod tests {
     }
 
     #[test]
-    fn retry_of_a_failed_reply_goes_back_into_its_open_thread() {
-        for file in [false, true] {
+    fn retry_of_a_failed_text_reply_goes_back_into_its_open_thread() {
+        let mut state = state_in_channel();
+        open_thread(&mut state, "41");
+        add(
+            &mut state,
+            message("42", Some("41"), MessageSendState::Sent),
+        );
+        add(
+            &mut state,
+            message("local:7", Some("41"), MessageSendState::Failed),
+        );
+        assert!(!is_failed_thread_file(&state, &MessageId::new("local:7")));
+        let output = retry(&mut state, "local:7");
+        let [
+            Effect::Backend(BackendCommand::SendMessage {
+                draft_key,
+                reply_to,
+                ..
+            }),
+        ] = output.effects.as_slice()
+        else {
+            panic!("one text send: {:?}", output.effects);
+        };
+        assert_eq!(
+            draft_key,
+            &DraftKey::Thread {
+                conversation_id: conv(),
+                root_id: MessageId::new("41"),
+            }
+        );
+        // Keybase's newest reply, never the copy only this machine has.
+        assert_eq!(reply_to, &Some(MessageId::new("42")));
+        assert_eq!(held(&state, "local:7"), 0);
+        assert_eq!(
+            state
+                .thread
+                .replies
+                .iter()
+                .filter(|reply| reply.send_state == MessageSendState::Pending)
+                .count(),
+            1,
+            "the resend shows in the thread"
+        );
+    }
+
+    /// Keybase can't put a file in a thread, so a failed file first sent from a
+    /// thread is resent to the conversation, whichever thread is open, and
+    /// shows there, never in a thread.
+    #[test]
+    fn retry_of_a_failed_thread_file_goes_to_the_conversation() {
+        for thread_now in [Some("41"), Some("99"), None] {
             let mut state = state_in_channel();
             open_thread(&mut state, "41");
             add(
                 &mut state,
-                message("42", Some("41"), MessageSendState::Sent),
+                with_file(
+                    message("local:7", Some("41"), MessageSendState::Failed),
+                    Some("/x/plan.pdf"),
+                ),
             );
-            let failed = message("local:7", Some("41"), MessageSendState::Failed);
-            let failed = if file {
-                with_file(failed, Some("/x/plan.pdf"))
-            } else {
-                failed
-            };
-            add(&mut state, failed);
-            let output = retry(&mut state, "local:7");
-            let thread = DraftKey::Thread {
-                conversation_id: conv(),
-                root_id: MessageId::new("41"),
-            };
-            match output.effects.as_slice() {
-                [
-                    Effect::Backend(BackendCommand::SendMessage {
-                        draft_key,
-                        reply_to,
-                        ..
-                    }),
-                ] => {
-                    assert!(!file);
-                    assert_eq!(draft_key, &thread);
-                    // Keybase's newest reply, never the copy only this machine has.
-                    assert_eq!(reply_to, &Some(MessageId::new("42")));
+            match thread_now {
+                Some(root) => open_thread(&mut state, root),
+                None => {
+                    reduce_ui_action(&mut state, UiAction::CloseRightPane);
                 }
-                [Effect::Backend(BackendCommand::SendAttachment { draft_key, .. })] => {
-                    // Resent exactly as a new file sent from this thread would
-                    // be. Keybase's file send carries no thread today, so any
-                    // file sent from a thread (not only a retry) is posted in
-                    // the conversation; that is a separate, earlier fault.
-                    assert!(file);
-                    assert_eq!(draft_key, &thread);
-                }
-                other => panic!("file {file}: {other:?}"),
             }
-            assert_eq!(held(&state, "local:7"), 0, "file {file}");
+            let context = format!("thread now {thread_now:?}");
+            assert!(
+                is_failed_thread_file(&state, &MessageId::new("local:7")),
+                "{context}"
+            );
+            let output = retry(&mut state, "local:7");
+            let [
+                Effect::Backend(BackendCommand::SendAttachment {
+                    draft_key,
+                    conversation_id,
+                    local_path,
+                    ..
+                }),
+            ] = output.effects.as_slice()
+            else {
+                panic!("{context}: one file send: {:?}", output.effects);
+            };
+            assert_eq!(draft_key, &DraftKey::Conversation(conv()), "{context}");
+            assert_eq!(conversation_id, &conv(), "{context}");
+            assert_eq!(local_path, "/x/plan.pdf", "{context}");
+            assert_eq!(held(&state, "local:7"), 0, "{context}");
+            let sending = pending(&state);
+            assert_eq!(sending.len(), 1, "{context}");
             assert_eq!(
+                sending[0].thread_root_id, None,
+                "{context}: not in a thread"
+            );
+            assert!(
                 state
                     .thread
                     .replies
                     .iter()
-                    .filter(|reply| reply.send_state == MessageSendState::Pending)
-                    .count(),
-                1,
-                "file {file}: the resend shows in the thread"
+                    .all(|reply| reply.send_state != MessageSendState::Pending),
+                "{context}: nothing shows as sending in the thread"
             );
         }
     }
 
     /// The fault from the upload review: the failed copy went before the
-    /// resend was known to start. A reply whose thread is no longer the open
-    /// one cannot be sent, so it must stay, "Not sent", with words.
+    /// resend was known to start. A text reply whose thread is no longer the
+    /// open one cannot be sent, so it must stay, "Not sent", with words.
     #[test]
     fn a_reply_that_cannot_be_resent_stays_not_sent() {
-        for file in [false, true] {
-            for thread_now in [None, Some("99")] {
-                let mut state = state_in_channel();
-                open_thread(&mut state, "41");
-                let failed = message("local:7", Some("41"), MessageSendState::Failed);
-                let failed = if file {
-                    with_file(failed, Some("/x/plan.pdf"))
-                } else {
-                    failed
-                };
-                add(&mut state, failed);
-                match thread_now {
-                    Some(other) => open_thread(&mut state, other),
-                    None => {
-                        reduce_ui_action(&mut state, UiAction::CloseRightPane);
-                    }
+        for thread_now in [None, Some("99")] {
+            let mut state = state_in_channel();
+            open_thread(&mut state, "41");
+            add(
+                &mut state,
+                message("local:7", Some("41"), MessageSendState::Failed),
+            );
+            match thread_now {
+                Some(other) => open_thread(&mut state, other),
+                None => {
+                    reduce_ui_action(&mut state, UiAction::CloseRightPane);
                 }
-                let context = format!("file {file}, thread now {thread_now:?}");
-                assert_kept(&mut state, "local:7", RetryRefusal::OpenThread, &context);
-                assert_eq!(RetryRefusal::OpenThread.words(), Some(OPEN_THREAD_TO_RETRY));
             }
+            let context = format!("thread now {thread_now:?}");
+            assert_kept(&mut state, "local:7", RetryRefusal::OpenThread, &context);
+            assert_eq!(RetryRefusal::OpenThread.words(), Some(OPEN_THREAD_TO_RETRY));
         }
     }
 

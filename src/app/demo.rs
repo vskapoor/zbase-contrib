@@ -87,6 +87,10 @@ pub enum DemoScene {
     ThreadKeptOut,
     ThreadPanelSlack,
     ThreadKeyboard,
+    /// Slackbase: a file chosen in a thread, its preview saying Keybase can't
+    /// put files in a thread; and the same file after "Send in conversation".
+    ThreadFile,
+    ThreadFileMoved,
     /// Slackbase: a message reached by keyboard, its floating bar showing
     /// with the keyboard on "Reply in thread".
     MessageBar,
@@ -185,7 +189,7 @@ pub enum DemoScene {
 }
 
 impl DemoScene {
-    pub const ALL: [Self; 92] = [
+    pub const ALL: [Self; 94] = [
         Self::Chat,
         Self::ChatGrouped,
         Self::ChatStarred,
@@ -225,6 +229,8 @@ impl DemoScene {
         Self::ThreadKeptOut,
         Self::ThreadPanelSlack,
         Self::ThreadKeyboard,
+        Self::ThreadFile,
+        Self::ThreadFileMoved,
         Self::MessageBar,
         Self::MessageBarMenu,
         Self::Profile,
@@ -321,6 +327,8 @@ impl DemoScene {
             Self::ThreadKeptOut => "thread-kept-out",
             Self::ThreadPanelSlack => "thread-panel-slack",
             Self::ThreadKeyboard => "thread-keyboard",
+            Self::ThreadFile => "thread-file",
+            Self::ThreadFileMoved => "thread-file-moved",
             Self::MessageBar => "message-bar",
             Self::MessageBarMenu => "message-bar-menu",
             Self::Profile => "profile",

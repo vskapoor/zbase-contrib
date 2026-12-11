@@ -725,17 +725,28 @@ fn f5_conversation_draft_send_is_unchanged() {
 
 // ---------------------------------------------------------------- F5: attachments
 
+/// Keybase gives only text a reply target, so a file aimed at a thread would
+/// land in the main conversation. Even into the open thread it is refused and
+/// nothing shows as sending; the thread pane offers "Send in conversation".
 #[test]
-fn f5_attachment_into_the_open_thread_goes_to_its_own_conversation() {
+fn f5_attachment_into_the_open_thread_is_refused() {
     let mut state = state_in_a();
     open_thread(&mut state, "10");
     let key = thread_key(CONV_A, "10");
+    type_draft(&mut state, key.clone(), "half typed reply");
+    let messages_before = state.timeline.messages.len();
+    let replies_before = state.thread.replies.len();
     let output = send_attachment(&mut state, key.clone());
-    let attachments = send_attachments(&output);
-    assert_eq!(attachments.len(), 1, "{:?}", output.effects);
-    assert_eq!(attachments[0].0, conv(CONV_A));
-    assert_eq!(attachments[0].1, key);
-    assert!(send_messages(&output).is_empty());
+    assert_nothing_sent(&output, "a file aimed at the open thread");
+    assert_eq!(state.timeline.messages.len(), messages_before);
+    assert_eq!(state.thread.replies.len(), replies_before);
+    assert_eq!(
+        draft_text(&state, &key).as_deref(),
+        Some("half typed reply")
+    );
+    // The same file from the conversation's own message box is sent.
+    let from_conversation = send_attachment(&mut state, DraftKey::Conversation(conv(CONV_A)));
+    assert_eq!(send_attachments(&from_conversation).len(), 1);
 }
 
 #[test]

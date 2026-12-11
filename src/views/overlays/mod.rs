@@ -4,7 +4,7 @@ use crate::{
     domain::route::Route,
     models::{
         emoji_picker_model::EmojiPickerModel,
-        file_upload_model::FileUploadLightboxModel,
+        file_upload_model::{FileUploadLightboxModel, UploadTarget},
         new_chat_model::NewChatModel,
         notifications_model::NotificationsModel,
         overlay_model::{FullscreenImageOverlay, OverlayModel},
@@ -23,7 +23,7 @@ use crate::{
         scaled_image::{Fit, scaled_for_box},
         search::{MessageHit, SWITCHER_HIT, SearchResultContext, snippet_text},
         section_label, shell_border, shell_border_strong, subtle_surface, text_primary,
-        text_secondary, tint,
+        text_secondary, thread_files_notice_colors, tint,
         tooltip::shortcut_label,
         truncated_line::{Segment, TruncatedLine},
     },
@@ -46,6 +46,67 @@ pub(crate) const OVERLAY_TOP_PX: f32 = 96.;
 const QUICK_SWITCHER_RENDER_LIMIT_UNREAD: usize = 14;
 const QUICK_SWITCHER_RENDER_LIMIT_RECENT: usize = 14;
 const QUICK_SWITCHER_RECENT_SHORTCUT_LIMIT: usize = 5;
+
+/// The heading of the notice in a thread's file preview.
+pub(crate) const THREAD_FILES_HEADING: &str = "Keybase can't put files in a thread";
+/// The button that moves files chosen in a thread to the conversation, unsent.
+pub(crate) const SEND_IN_CONVERSATION: &str = "Send in conversation";
+const SEND_IN_CONVERSATION_ID: &str = "file-upload-send-in-conversation";
+
+/// The heading once files chosen in a thread were moved to the conversation.
+pub(crate) const MOVED_TO_CONVERSATION_HEADING: &str = "Moved to the conversation";
+
+/// Why a thread's file preview has no Send: Keybase gives only text a reply
+/// target, so a file sent from a thread would land in the conversation. Once
+/// moved, it says where the files will go.
+fn thread_files_notice(total: usize, moved: bool) -> AnyElement {
+    let (heading, body, fill) = thread_files_notice_colors();
+    let what = if total > 1 { "them" } else { "it" };
+    let (title, words) = if moved {
+        (
+            MOVED_TO_CONVERSATION_HEADING,
+            format!(
+                "Send posts {what} in the conversation, not the thread: \
+                 Keybase can't put files in a thread."
+            ),
+        )
+    } else {
+        (
+            THREAD_FILES_HEADING,
+            format!(
+                "{SEND_IN_CONVERSATION} posts {what} in the conversation instead, \
+                 once you press Send. Nothing is sent before then."
+            ),
+        )
+    };
+    div()
+        .id("file-upload-thread-notice")
+        .mx_4()
+        .mt_3()
+        .px_3()
+        .py_2()
+        .rounded_md()
+        .border_1()
+        .border_color(shell_border())
+        .bg(rgb(fill))
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(
+            div()
+                .text_size(typography::body())
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(heading))
+                .child(title),
+        )
+        .child(
+            div()
+                .text_size(typography::caption())
+                .text_color(rgb(body))
+                .child(words),
+        )
+        .into_any_element()
+}
 
 #[derive(Default)]
 pub struct OverlayHost;
@@ -380,6 +441,8 @@ impl OverlayHost {
         });
         let is_last = index + 1 >= total;
         let counter = format!("{} of {}", index + 1, total);
+        let in_thread = lightbox.target == UploadTarget::Thread;
+        let moved = lightbox.moved_at.is_some();
 
         let preview = match candidate.kind {
             AttachmentKind::Image => {
@@ -485,6 +548,9 @@ impl OverlayHost {
                     .text_color(rgb(text_primary()))
                     .child("Upload files"),
             )
+            .when(in_thread || moved, |container| {
+                container.child(thread_files_notice(total, moved))
+            })
             .child(
                 div()
                     .px_4()
@@ -559,7 +625,17 @@ impl OverlayHost {
                                 .child(badge("Next", panel_alt_bg(), text_primary())),
                         )
                     })
-                    .when(is_last || total == 1, |container| {
+                    .when(in_thread, |container| {
+                        container.child(
+                            div()
+                                .id(SEND_IN_CONVERSATION_ID)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.file_upload_move_to_conversation(false, cx);
+                                }))
+                                .child(badge(SEND_IN_CONVERSATION, accent(), panel_alt_bg())),
+                        )
+                    })
+                    .when(!in_thread && (is_last || total == 1), |container| {
                         container.child(
                             div()
                                 .id("file-upload-send")
@@ -573,7 +649,7 @@ impl OverlayHost {
                                 .child(badge("Send", accent(), panel_alt_bg())),
                         )
                     })
-                    .when(total > 1, |container| {
+                    .when(!in_thread && total > 1, |container| {
                         container.child(
                             div()
                                 .id("file-upload-send-all")

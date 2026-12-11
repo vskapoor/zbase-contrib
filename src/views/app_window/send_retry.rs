@@ -1,15 +1,23 @@
 //! Retry on a message that did not send: what the person is told when it stays "Not sent".
 use crate::domain::ids::MessageId;
 use crate::state::{
-    reducer::{RETRY_DID_NOT_START, is_still_failed, retry_refusal},
+    reducer::{
+        RETRY_DID_NOT_START, THREAD_FILE_SENT_TO_CONVERSATION, is_still_failed, retry_refusal,
+    },
     state::UiState,
 };
 
-/// After a Retry: `None` when the resend started (the failed copy is gone),
-/// otherwise the plain words for why the message is still "Not sent".
-pub(super) fn retry_outcome_words(state: &UiState, message_id: &MessageId) -> Option<&'static str> {
+/// After a Retry: the plain words for why the message is still "Not sent";
+/// once the resend started, `None`, except for a file first sent from a thread
+/// (`was_thread_file`, read before the Retry), which says it went to the
+/// conversation because Keybase can't put files in a thread.
+pub(super) fn retry_outcome_words(
+    state: &UiState,
+    message_id: &MessageId,
+    was_thread_file: bool,
+) -> Option<&'static str> {
     if !is_still_failed(state, message_id) {
-        return None;
+        return was_thread_file.then_some(THREAD_FILE_SENT_TO_CONVERSATION);
     }
     Some(
         retry_refusal(state, message_id)
@@ -59,11 +67,20 @@ mod tests {
         let mut state = UiState::default();
         state.timeline.conversation_id = Some(conversation.clone());
         let id = MessageId::new("local:7");
-        assert_eq!(retry_outcome_words(&state, &id), None, "nothing failed");
+        assert_eq!(
+            retry_outcome_words(&state, &id, false),
+            None,
+            "nothing failed"
+        );
+        // A thread file whose resend started says where it went.
+        assert_eq!(
+            retry_outcome_words(&state, &id, true),
+            Some(THREAD_FILE_SENT_TO_CONVERSATION)
+        );
 
         state.timeline.messages.push(failed(&conversation, "  "));
         assert_eq!(
-            retry_outcome_words(&state, &id),
+            retry_outcome_words(&state, &id, true),
             Some(
                 crate::state::reducer::RetryRefusal::CannotResend
                     .words()
@@ -73,6 +90,9 @@ mod tests {
         // A message that Retry would send but that is still here (the send did
         // not start) is never left without words.
         state.timeline.messages[0] = failed(&conversation, "/x/made-up.pdf");
-        assert_eq!(retry_outcome_words(&state, &id), Some(RETRY_DID_NOT_START));
+        assert_eq!(
+            retry_outcome_words(&state, &id, false),
+            Some(RETRY_DID_NOT_START)
+        );
     }
 }

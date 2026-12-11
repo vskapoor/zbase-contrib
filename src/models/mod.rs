@@ -38,6 +38,7 @@ use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
     sync::Arc,
+    time::Instant,
 };
 
 use crate::domain::{
@@ -1435,7 +1436,29 @@ impl AppModels {
         }
     }
 
-    pub fn open_file_upload_lightbox(&mut self, paths: Vec<PathBuf>, target: UploadTarget) -> bool {
+    /// The conversation files chosen for `target` belong to: the one on screen,
+    /// or the open thread's; `None` with no thread open.
+    pub fn upload_conversation(&self, target: UploadTarget) -> Option<ConversationId> {
+        match target {
+            UploadTarget::Composer => Some(self.composer.conversation_id.clone()),
+            UploadTarget::Thread => self
+                .open_thread_draft_key()
+                .map(|(conversation, _)| conversation),
+        }
+    }
+
+    /// Opens the send preview for files chosen in `chosen_in`; refused when
+    /// that is no longer where they were chosen (the person moved on while
+    /// the files were being prepared).
+    pub fn open_file_upload_lightbox(
+        &mut self,
+        paths: Vec<PathBuf>,
+        target: UploadTarget,
+        chosen_in: &ConversationId,
+    ) -> bool {
+        if self.upload_conversation(target).as_ref() != Some(chosen_in) {
+            return false;
+        }
         let mut candidates = Vec::new();
         for path in paths {
             let path_text = path.to_string_lossy().trim().to_string();
@@ -1475,8 +1498,46 @@ impl AppModels {
             candidates,
             current_index: 0,
             target,
+            conversation_id: chosen_in.clone(),
+            moved_at: None,
+            return_released_since_move: false,
         });
         true
+    }
+
+    /// Whether the conversation on screen is not the one the open preview's
+    /// files were chosen in; Send and the move then do nothing (the preview,
+    /// captions included, stays for when the person goes back).
+    pub fn file_upload_conversation_changed(&self) -> bool {
+        self.overlay
+            .file_upload_lightbox
+            .as_ref()
+            .is_some_and(|lightbox| lightbox.conversation_id != self.composer.conversation_id)
+    }
+
+    /// Return was let go: from now on a fresh Return may send moved files.
+    pub fn file_upload_note_return_released(&mut self) {
+        if let Some(lightbox) = self.overlay.file_upload_lightbox.as_mut() {
+            lightbox.return_released_since_move = true;
+        }
+    }
+
+    /// Whether Return may send now: always, unless files were moved from a
+    /// thread and the Return that moved them has not been let go.
+    pub fn file_upload_return_may_send(&self) -> bool {
+        self.overlay
+            .file_upload_lightbox
+            .as_ref()
+            .is_some_and(|lightbox| {
+                lightbox.moved_at.is_none() || lightbox.return_released_since_move
+            })
+    }
+
+    /// Whether the preview's Send may act now (see `can_send_at`), in the
+    /// conversation its files were chosen in.
+    fn file_upload_can_send(&self, lightbox: &FileUploadLightboxModel) -> bool {
+        lightbox.can_send_at(Instant::now())
+            && lightbox.conversation_id == self.composer.conversation_id
     }
 
     pub fn file_upload_update_caption(&mut self, caption: String) -> bool {
@@ -1505,26 +1566,46 @@ impl AppModels {
         true
     }
 
+    /// Closes the preview for sending its current file; refused (the preview
+    /// stays) for files chosen in a thread, which Keybase can't put there, and
+    /// right after they were moved to the conversation.
     pub fn file_upload_send_current(&mut self) -> bool {
         let Some(lightbox) = self.overlay.file_upload_lightbox.as_ref() else {
             return false;
         };
-        if lightbox.current_candidate().is_none() {
+        if !self.file_upload_can_send(lightbox) || lightbox.current_candidate().is_none() {
             return false;
         }
         self.overlay.file_upload_lightbox = None;
         true
     }
 
+    /// As `file_upload_send_current`, for every file in the preview.
     pub fn file_upload_send_all(&mut self) -> bool {
         let Some(lightbox) = self.overlay.file_upload_lightbox.as_ref() else {
             return false;
         };
-        if lightbox.candidates.is_empty() {
+        if !self.file_upload_can_send(lightbox) || lightbox.candidates.is_empty() {
             return false;
         }
         self.overlay.file_upload_lightbox = None;
         true
+    }
+
+    /// "Send in conversation": files chosen in a thread move, with their
+    /// captions, to the conversation's send preview, still unsent.
+    /// `by_return`: the move came from Return, which must then be let go
+    /// before Return can send; a click leaves Return free to send.
+    pub fn file_upload_move_to_conversation(&mut self, by_return: bool) -> bool {
+        match self.overlay.file_upload_lightbox.as_mut() {
+            Some(lightbox) if lightbox.target == UploadTarget::Thread => {
+                lightbox.target = UploadTarget::Composer;
+                lightbox.moved_at = Some(Instant::now());
+                lightbox.return_released_since_move = !by_return;
+                true
+            }
+            _ => false,
+        }
     }
 
     pub fn cancel_file_upload_lightbox(&mut self) -> bool {
@@ -3081,6 +3162,10 @@ fn conversation_id_for_route(route: &Route) -> Option<ConversationId> {
         _ => None,
     }
 }
+
+#[cfg(test)]
+#[path = "thread_files_tests.rs"]
+mod thread_files_tests;
 
 #[cfg(test)]
 mod tests {

@@ -4,7 +4,10 @@ mod pins;
 mod team_details;
 
 use failed_retry::{FailedResend, failed_message_retry};
-pub(crate) use failed_retry::{RETRY_DID_NOT_START, RetryRefusal, is_still_failed};
+pub(crate) use failed_retry::{
+    RETRY_DID_NOT_START, RetryRefusal, THREAD_FILE_SENT_TO_CONVERSATION, is_failed_thread_file,
+    is_still_failed,
+};
 pub use pins::can_pin_in;
 
 /// Why Retry on this message would not send it, if it would not; for the
@@ -3033,8 +3036,8 @@ fn start_text_send(state: &mut UiState, key: DraftKey, text: String) -> Option<R
 }
 
 /// Starts sending a file: the pending row and the backend command. `None`
-/// when nothing was started (no path, or a thread reply whose thread is not
-/// the one open on screen).
+/// when nothing was started (no path, or aimed at a thread, where Keybase
+/// can't put a file).
 fn start_attachment_send(
     state: &mut UiState,
     key: DraftKey,
@@ -3053,20 +3056,13 @@ fn start_attachment_send(
         filename
     };
     let caption = caption.trim().to_string();
-    let (conversation_id, thread_root) = match key.clone() {
-        DraftKey::Conversation(conversation_id) => (conversation_id, None),
-        DraftKey::Thread {
-            conversation_id,
-            root_id,
-        } => {
-            // G3 (F5): as for text, only into the thread open on screen.
-            if state.timeline.conversation_id.as_ref() != Some(&conversation_id)
-                || state.thread.root_message_id.as_ref() != Some(&root_id)
-            {
-                return None;
-            }
-            (conversation_id, Some(root_id))
-        }
+    let conversation_id = match key.clone() {
+        DraftKey::Conversation(conversation_id) => conversation_id,
+        // Keybase gives only text a reply target (`handleReplyTo` in Keybase's
+        // go/chat/sender.go), so a file can never be in a thread: one aimed at a
+        // thread would land in the conversation. It is refused here; the thread
+        // pane offers to move the file to the conversation instead.
+        DraftKey::Thread { .. } => return None,
     };
     let kind = attachment_kind_from_path(Path::new(&local_path));
     let source = AttachmentSource::LocalPath(local_path.clone());
@@ -3089,7 +3085,7 @@ fn start_attachment_send(
         &conversation_id,
         &caption,
         vec![pending_attachment],
-        thread_root,
+        None,
         &client_message_id,
     );
     Some(ReducerOutput {

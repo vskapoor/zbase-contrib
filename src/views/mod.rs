@@ -834,6 +834,12 @@ pub fn not_sent_chip_colors() -> (u32, u32) {
     (0xffffff, attention_bg())
 }
 
+/// Heading words, body words and fill of the notice in a thread's file
+/// preview ("Keybase can't put files in a thread").
+pub fn thread_files_notice_colors() -> (u32, u32, u32) {
+    (text_primary(), text_secondary(), panel_alt_bg())
+}
+
 /// The "Draft:" orange on Starred's band: the accent in dark; in light the
 /// accent reads at only 4.0:1 on a hovered band row, so the pressed accent.
 pub fn starred_band_draft() -> u32 {
@@ -2158,6 +2164,27 @@ mod highlight_color_tests {
                     );
                 }
                 assert_ne!(inline_code_background(), mention_soft());
+            });
+        }
+    }
+
+    /// A thread's file preview: the notice's words and the "Send in
+    /// conversation" button read at AA in both themes.
+    #[test]
+    fn the_thread_files_notice_meets_aa_in_both_themes() {
+        for theme in [ThemeVariant::Light, ThemeVariant::Dark] {
+            with_theme(theme, || {
+                let (heading, body, fill) = thread_files_notice_colors();
+                for (ink, background, what) in [
+                    (heading, fill, "notice heading"),
+                    (body, fill, "notice words"),
+                    (panel_alt_bg(), accent(), "Send in conversation"),
+                ] {
+                    assert!(
+                        contrast(ink, background) >= 4.5,
+                        "{theme:?} {what}: {ink:06x} on {background:06x}"
+                    );
+                }
             });
         }
     }
